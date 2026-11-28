@@ -144,8 +144,11 @@ task makes no progress across rounds) instead of guessing or spinning.
   is in the `type=="user"` row that follows (`origin.kind=="peer"`). The log-schema probe read that row as a
   moved input row ("queue-operation に文字列 content が無い") and failed closed, so a pair could not relay
   again after Claude had used a background subagent. The probe now skips enqueue rows with no `content` key.
-  An enqueue whose `content` is present but not a string is still drift, and delivery confirmation never
-  relied on those rows.
+  An enqueue whose `content` is present but not a string is still drift. Delivery confirmation no longer
+  counts rows Claude Code injects by itself — content-less enqueues, enqueues of a completion notification or
+  of a message from another Claude, and `type=="user"` rows whose `origin.kind` is `task-notification` or
+  `peer` — so a short answer (checked without a text fragment) whose Enter did not land is no longer taken as
+  delivered when such a row arrives at the same moment.
 - **A subagent that hands its report back no longer holds the relay for up to an hour** — from Claude Code
   2.1.332 a background subagent's final report arrives first as a hand-back (`origin` `{kind: "peer",
   handback: true, senderTaskId}` on a `type=="user"` row, or on a `queued_command` attachment mid-turn). The

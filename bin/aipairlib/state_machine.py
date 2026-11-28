@@ -284,6 +284,11 @@ class ResponseGate:
         self._warn(f"│ ■ poke（{self.probe}）が{self.POKE_NOSHOW // 60}分経ってもログに現れません。"
                    "未配達（Enter不成立等）とみなし停止します。コンポーザを確認してください。", bell=True)
         return True
+# Claude Code が自分で Claude への入力に入れるもの（relay が打った入力ではない）。claude_input で除く。
+_INJECTED_PREFIXES = ("<task-notification>", "<agent-message ")
+_INJECTED_ORIGINS = ("task-notification", "peer")
+
+
 class LogWatch:
     """セッションログの「作成時点以降に追記された行」だけを見る監視。送信検証の source of truth。
 
@@ -329,7 +334,11 @@ class LogWatch:
     def claude_input(self, fragment=None):
         """Claude に「入力として送信された」行が追記されたか: type=user の文字列 content
         （アイドル時）または type=queue-operation/enqueue（実行中）。fragment 指定時は
-        本文一致も要求。tool_result 等のブロック content はここでは対象外。"""
+        本文一致も要求。tool_result 等のブロック content はここでは対象外。
+        Claude Code が自分で入れる行は数えない（fragment=None の短い回答で、無関係な到着を配達成功と
+        取り違えるため）: 本文の無い enqueue（別の Claude からのメッセージの受付）、終端通知・
+        別の Claude からのメッセージの enqueue（本文が <task-notification> / <agent-message で始まる）、
+        origin.kind が task-notification / peer の user 行。"""
         for l in self.new_lines():
             if '"queue-operation"' not in l and '"user"' not in l:
                 continue
@@ -337,14 +346,21 @@ class LogWatch:
                 d = peerlog.json.loads(l)
             except ValueError:
                 continue
+            if not isinstance(d, dict):
+                continue
             t = d.get("type")
             if t == "queue-operation":
                 if d.get("operation") not in (None, "enqueue"):
                     continue
-                text = d.get("content") if isinstance(d.get("content"), str) else ""
+                text = d.get("content")
+                if not isinstance(text, str) or text.lstrip().startswith(_INJECTED_PREFIXES):
+                    continue
             elif t == "user":
                 c = (d.get("message") or {}).get("content")
                 if not isinstance(c, str):
+                    continue
+                origin = d.get("origin")
+                if isinstance(origin, dict) and origin.get("kind") in _INJECTED_ORIGINS:
                     continue
                 text = c
             else:

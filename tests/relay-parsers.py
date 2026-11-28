@@ -4447,5 +4447,61 @@ class AutopilotMode(unittest.TestCase):
             self.assertIn(seen["path"], rec["pokes"][0][1])
             self.assertNotIn(big, rec["pokes"][0][1])
 
+
+class ClaudeInputDelivery(unittest.TestCase):
+    """LogWatch.claude_input — the delivery proof for what the relay typed into Claude's pane. With a
+    short answer ("OK", "はい") make_fragment gives None and ANY input row counts, so rows Claude Code
+    injects by itself must not (Codex review 2026-11-29 [P2]). Row shapes from real claude 2.1.332 logs."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "s.jsonl")
+        open(self.path, "w").close()
+        self.watch = relay.state_machine.LogWatch(self.path)
+
+    def append(self, *rows):
+        with open(self.path, "a", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+    def q(self, content=None):
+        row = {"type": "queue-operation", "operation": "enqueue", "timestamp": "t", "sessionId": "s"}
+        if content is not None:
+            row["content"] = content
+        return row
+
+    def test_a_subagent_handback_arriving_is_not_a_delivered_short_answer(self):
+        self.assertIsNone(relay.make_fragment("OK"))
+        notice = "<task-notification>\n<task-id>ag1</task-id>\n<status>completed</status>\n</task-notification>"
+        # the real idle order: content-less intake, the notification's enqueue, dequeue, the peer row,
+        # then (after Claude's turn) the notification as a user row
+        self.append(self.q(), self.q(notice),
+                    {"type": "queue-operation", "operation": "dequeue", "timestamp": "t", "sessionId": "s"},
+                    {"type": "user", "origin": {"kind": "peer", "handback": True, "senderTaskId": "ag1"},
+                     "message": {"role": "user", "content": "Another Claude session sent a message:\n"
+                                                            "<agent-message from=\"ag1\">\n[Subagent hand-back] ..."}},
+                    {"type": "user", "origin": {"kind": "task-notification"},
+                     "message": {"role": "user", "content": notice}},
+                    self.q("<agent-message from=\"ag2\">\n[Subagent hand-back] ..."))
+        self.assertFalse(self.watch.claude_input(None), "nothing the relay typed has arrived")
+        self.assertFalse(self.watch.claude_input("ag1"), "not even when the fragment happens to match")
+
+    def test_what_the_relay_typed_still_counts(self):
+        self.append(self.q("OK"))
+        self.assertTrue(self.watch.claude_input(None), "typed while Claude runs: an enqueue with the text")
+        self.watch.reset()
+        self.append({"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": "OK"}})
+        self.assertTrue(self.watch.claude_input(None), "typed while idle: a user row with the text")
+        self.watch.reset()
+        self.append({"type": "user", "message": {"role": "user", "content": "【自動レビューループ】… relay-id:ab"}})
+        self.assertTrue(self.watch.claude_input("relay-id:ab"), "a row without origin (older Claude Code)")
+
+    def test_drifted_rows_never_crash(self):
+        self.append([1], "x", None, self.q({"not": "a string"}),
+                    {"type": "user", "origin": "peer", "message": {"content": [{"type": "text"}]}})
+        self.assertFalse(self.watch.claude_input(None))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
