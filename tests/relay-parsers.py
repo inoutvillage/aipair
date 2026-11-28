@@ -1929,6 +1929,15 @@ class SchemaProbe(unittest.TestCase):
         deliv_drift = self.CLA_OK + [{"type": "queue-operation", "operation": "enqueue",
                                       "content": {"not": "a string"}}]
         self.assertEqual(relay.schema_probe("claude", deliv_drift)[0], "mismatch")
+        # an enqueue with NO content key at all is the intake of a message from another Claude (a subagent's
+        # hand-back, claude 2.1.332; cross-session messages since 2.1.287) — its body lands in the next
+        # type==user row (origin.kind=="peer"). Not drift: a real 2.1.332 relay stopped here with exit 7.
+        peer_intake = {"type": "queue-operation", "operation": "enqueue",
+                       "timestamp": "2026-11-28T08:16:07.579Z", "sessionId": "s"}
+        self.assertEqual(relay.schema_probe("claude", self.CLA_OK + [peer_intake])[0], "ok")
+        self.assertEqual(relay.schema_probe("claude", deliv + [peer_intake])[0], "ok")
+        self.assertEqual(relay.schema_probe("claude", deliv_drift + [peer_intake])[0], "mismatch",
+                         "a present-but-non-string content is still drift")
         # dialog ok: a tool_result-bearing user row
         dialog_ok = self.CLA_OK + [{"type": "user",
                                     "message": {"role": "user", "content": [{"type": "tool_result"}]}}]
@@ -3119,6 +3128,49 @@ class DoneTimestamps(unittest.TestCase):
         rows += [self.wake(200, "ag2", "failed"), self.a(210, "end_turn")]
         self.assertEqual(self.done(rows), (epoch(self.at(210)), (0, 0)), "a failed subagent settles too")
 
+    # --- claude 2.1.332: the subagent's final report is handed back as a peer message first ---------- #
+    @staticmethod
+    def handback_origin(tid, handback=True):
+        o = {"kind": "peer", "from": tid, "senderTaskId": tid, "name": "Explore", "body": "[Subagent hand-back] ..."}
+        if handback:
+            o.update(handback=True, handbackReportText="report", handbackToolUseId="toolu_" + tid)
+        return o
+
+    def handback(self, sec, tid, handback=True):
+        """The idle delivery (real 2.1.332 order): a content-less enqueue, then the peer user row."""
+        return [self.queue(sec, "enqueue"),
+                {"type": "user", "timestamp": self.at(sec), "origin": self.handback_origin(tid, handback),
+                 "message": {"role": "user", "content": "Another Claude session sent a message:\n"
+                                                        "<agent-message from=\"%s\">\n[Subagent hand-back] ..." % tid}}]
+
+    def test_a_handback_settles_the_subagent_once_claude_answers_it(self):
+        # real 2.1.332: hand-back → Claude reads the report and ends its turn → only THEN the completion
+        # notification is written (as a user row), and no assistant row answers it. Without counting the
+        # hand-back the relay waited until --subagent-wait (3600 s by default).
+        rows = [self.launch(10, "ag1"), self.a(20, "end_turn"), *self.handback(300, "ag1")]
+        self.assertEqual(self.done(rows), (None, (1, 0)), "handed back, but Claude has not answered it yet")
+        rows += [self.queue(300, "enqueue", self.notice("ag1")), self.queue(300, "dequeue"),
+                 self.a(330, "end_turn")]
+        self.assertEqual(self.done(rows), (epoch(self.at(330)), (0, 0)), "the turn that read the report is the done one")
+        rows += [self.wake(331, "ag1")]
+        self.assertEqual(self.done(rows), (epoch(self.at(330)), (0, 0)),
+                         "the late completion notification of a settled subagent holds nothing")
+
+    def test_a_handback_injected_mid_turn_settles_the_subagent(self):
+        rows = [self.launch(10, "ag1"), self.a(15, "tool_use"),
+                {"type": "attachment", "timestamp": self.at(40),
+                 "attachment": {"type": "queued_command", "commandMode": "prompt",
+                                "prompt": "<agent-message from=\"ag1\">\n[Subagent hand-back] ...",
+                                "origin": self.handback_origin("ag1")}},
+                self.a(45, "tool_use"), self.a(60, "end_turn")]
+        self.assertEqual(self.done(rows), (epoch(self.at(60)), (0, 0)))
+
+    def test_a_peer_message_that_is_not_a_handback_does_not_settle_the_subagent(self):
+        rows = [self.launch(10, "ag1"), *self.handback(30, "ag1", handback=False), self.a(35, "end_turn")]
+        self.assertEqual(self.done(rows), (None, (1, 0)), "a message sent mid-run is not the final report")
+        other = [self.launch(10, "ag1"), *self.handback(30, "ag2"), self.a(35, "end_turn")]
+        self.assertEqual(self.done(other), (None, (1, 0)), "another task's hand-back")
+
     def test_a_progress_event_without_a_status_does_not_settle_the_subagent(self):
         event = "<task-notification>\n<task-id>ag1</task-id>\n<event>still going</event>\n</task-notification>"
         rows = [self.launch(10, "ag1"), self.a(20, "end_turn"),
@@ -3176,6 +3228,9 @@ class DoneTimestamps(unittest.TestCase):
                 {"type": "queue-operation", "operation": "remove", "content": {"not": "a string"}},
                 {"type": "attachment", "attachment": "str"},
                 {"type": "attachment", "attachment": {"type": "queued_command", "prompt": None}},
+                {"type": "attachment", "attachment": {"type": "queued_command", "origin": "str"}},
+                {"type": "user", "origin": {"kind": "peer", "handback": True, "senderTaskId": ["x"]}},
+                {"type": "user", "origin": {"kind": "peer", "handback": "yes", "senderTaskId": "x"}},
                 self.a(20, "end_turn")]
         self.assertEqual(self.done(rows), (epoch(self.at(20)), (0, 0)),
                          "an unreadable launch time is 'before this wait' = not counted (falls back to the old rule)")

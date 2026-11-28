@@ -138,6 +138,20 @@ task makes no progress across rounds) instead of guessing or spinning.
   approve edits" (no "bypass" wording), so the picker selects the first `Yes…` option.
 
 ### Fixed
+- **The relay no longer stops (exit 7) after Claude receives a message from another Claude** — when a message
+  from another Claude arrives (a subagent's hand-back from Claude Code 2.1.332, a cross-session message
+  since 2.1.287), Claude Code writes a `queue-operation` enqueue row with no `content` key; the message body
+  is in the `type=="user"` row that follows (`origin.kind=="peer"`). The log-schema probe read that row as a
+  moved input row ("queue-operation に文字列 content が無い") and failed closed, so a pair could not relay
+  again after Claude had used a background subagent. The probe now skips enqueue rows with no `content` key.
+  An enqueue whose `content` is present but not a string is still drift, and delivery confirmation never
+  relied on those rows.
+- **A subagent that hands its report back no longer holds the relay for up to an hour** — from Claude Code
+  2.1.332 a background subagent's final report arrives first as a hand-back (`origin` `{kind: "peer",
+  handback: true, senderTaskId}` on a `type=="user"` row, or on a `queued_command` attachment mid-turn). The
+  completion notification is written only after Claude has read the report and ended its turn, and no
+  assistant row answers it, so the subagent never settled and the relay waited until `--subagent-wait`
+  (3600 s by default) ran out. A hand-back now counts as the delivery of that subagent's result.
 - **Finding Codex's log when Codex is the pane's own process** — `codex.js` can now replace itself with the
   native binary (`process.execve`, seen with codex 0.166.0 on Node 22). A pane started with the command itself
   then has Codex as its `pane_pid`, and the search for the rollout Codex holds open looked only at the pane's

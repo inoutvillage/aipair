@@ -55,6 +55,13 @@ def read_records(path, tail_lines=800, tail_bytes=1_000_000):
 #          - type=="user" ＋ origin.kind=="task-notification"（アイドル中: 次ターンの入力になる）
 #          - type=="attachment" の attachment.type=="queued_command" の prompt（実行中: ターン内注入）
 #          - type=="queue-operation" operation=="remove" の content（同上・キューからの取り出し）
+#   返却 : claude 2.1.332 から、サブエージェントの最終報告が「別の Claude からのメッセージ」として先に届く
+#          （hand-back）。origin が {kind:"peer", handback:true, senderTaskId:<task id>} の
+#          - type=="user" の行（アイドル中）
+#          - type=="attachment" の attachment.type=="queued_command"（実行中: ターン内注入）
+#          終端通知はその後に来るが、Claude が報告を読んで end_turn した《後》に user 行として書かれ、それに
+#          応える assistant 行は出ない（実ログ）。だから返却も配達に数える（数えないと、決着しないまま
+#          --subagent-wait の上限まで relay が待つ）。senderTaskId は起動時の agentId と一致する（実ログ全件）
 #   決着 : 配達の《後》に assistant 行が出た時（= Claude がその通知を読んで動いた）
 # 通知の enqueue だけでは決着にしない: 通知が届いてから再開ターンの最初の assistant 行が書かれるまで
 # 数秒〜数十秒あり（実測の中央値 5 秒・90% 点 39 秒）、その間の最新 assistant は「待ちます」の end_turn の
@@ -102,6 +109,7 @@ class ClaudeTurn:
             origin, msg = d.get("origin"), d.get("message")
             if isinstance(origin, dict) and origin.get("kind") == "task-notification" and isinstance(msg, dict):
                 self._delivered(msg.get("content"))
+            self._handed_back(origin)
         elif t == "queue-operation":
             if d.get("operation") == "remove":
                 self._delivered(d.get("content"))
@@ -109,11 +117,21 @@ class ClaudeTurn:
             att = d.get("attachment")
             if isinstance(att, dict) and att.get("type") == "queued_command":
                 self._delivered(att.get("prompt"))
+                self._handed_back(att.get("origin"))
 
     def _delivered(self, text):
         for tid in _terminal_task_ids(text):
             if tid in self.open:
                 self.open[tid][1] = True
+
+    def _handed_back(self, origin):
+        """サブエージェントの最終報告の返却（上のコメントの「返却」）。途中で送ってくるメッセージ
+        （handback の無い peer）は終端ではないので数えない。"""
+        if not (isinstance(origin, dict) and origin.get("kind") == "peer" and origin.get("handback") is True):
+            return
+        tid = origin.get("senderTaskId")
+        if isinstance(tid, str) and tid in self.open:
+            self.open[tid][1] = True
 
     def done(self, since, subagent_wait=0, now=None, subagent_since=None):
         """(完了 epoch or None, 待っているサブエージェント数, 上限切れで待たないサブエージェント数)。

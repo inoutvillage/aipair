@@ -152,13 +152,17 @@ def _claude_delivery(records):
     """配達確認スキーマ（LogWatch.claude_input）: Claude への入力として送信された行＝
     type=='queue-operation'（operation enqueue/None・content が文字列）または type=='user'
     （message.content が文字列）。queue-operation なのに文字列 content が無い等の形状ドリフトを
-    mismatch で捕捉する。まだ入力行が無ければ unverified（veto-only）。"""
+    mismatch で捕捉する。まだ入力行が無ければ unverified（veto-only）。
+    content キーそのものが無い enqueue は数えない: 別の Claude からのメッセージ（サブエージェントの報告の
+    返却＝hand-back を含む）を受け付けた行で、本文は直後の user 行（origin.kind=="peer"）に載る（実ログ・
+    claude 2.1.287〜2.1.332。2.1.332 で hand-back が入り、背景のサブエージェントを使うたびに書かれる）。
+    claude_input も本文の無い行には一致しないので、配達確認はこの行に頼っていない。"""
     ok = False
     drift = None
     for d in records:
         t = d.get("type")
         if t == "queue-operation":
-            if d.get("operation") not in (None, "enqueue"):
+            if d.get("operation") not in (None, "enqueue") or "content" not in d:
                 continue
             if isinstance(d.get("content"), str):
                 ok = True
