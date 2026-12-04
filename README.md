@@ -412,6 +412,9 @@ relay が終了して往復が止まった後、新しい仕事があれば **`a
 どのペインからでも）で relay を 1 本だけ再点火できる（`--adopt` で既存ペアに乗る。bridge が busy なら二重起動を避けて exit 2）。
 Claude からは `aipair-relay` スキルでも同じことができる。**オンデマンド専用＝自動再起動はしない**（`[AIPAIR_REVIEW_OK]` の直後に
 無条件で再点火すると、Codex がまた即 `[AIPAIR_REVIEW_OK]` → 延々ループになるため）。
+`--adopt` が追う Claude の記録は、Claude ペインで動いている claude の《今の》会話（`~/.claude/sessions/<pid>.json`。`peer` と同じ）で、
+どのプロジェクトの dir にあっても拾う。Claude を `--dir` と別の場所（例: worktree ではなく元のリポジトリ）で動かしていても、
+`--claude-log` は要らない。今の会話が分からない時（`/proc` が無い等）だけ、`--dir` の記録を画面と照合し、最後は mtime 最新に落ちる。
 
 ```bash
 aipair-relay-here --print [rounds N] [stop "フレーズ"] [stop-side codex|claude|both]   # ドライラン（組み立てたコマンドを表示）
