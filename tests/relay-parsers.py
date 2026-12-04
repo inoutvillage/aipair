@@ -4111,6 +4111,84 @@ class ClaudePaneIdentityBySessionId(unittest.TestCase):
             self.assertFalse(ll.claude_matches_pane("/x/other-session.jsonl", "%1"))
             tm.assert_called()
 
+
+class ClaudeLiveLogAcrossProjectDirs(unittest.TestCase):
+    """Regression (2026-11-26 to 12-04, a pair whose --dir was a git worktree): the Claude pane ran in the main
+    repository, so Claude Code wrote its live conversation under ANOTHER project dir. adopt / lock / refresh only
+    looked in claude_glob(cwd) and pinned the newest stale log there ('ペイン照合できず mtime 最新にフォールバック'),
+    so the relay waited for Claude forever unless --claude-log was given. peer already found the live session in
+    any project dir (claude_pane_session + a glob over every dir); the relay now does the same."""
+    LIVE = "11111111-2222-4333-8444-555555555555"
+    STALE = "22222222-3333-4444-8555-666666666666"
+
+    def setUp(self):
+        self.ll = relay.log_lock
+        root = tempfile.mkdtemp()
+        self.cwd = "/work/repo-wt"
+        here = os.path.join(root, "-work-repo-wt")          # claude_glob(cwd)'s dir
+        other = os.path.join(root, "-work-repo")            # where the pane's claude actually runs
+        os.makedirs(here)
+        os.makedirs(other)
+        self.live_log = os.path.join(other, self.LIVE + ".jsonl")
+        self.stale_log = os.path.join(here, self.STALE + ".jsonl")
+        for p in (self.live_log, self.stale_log):
+            open(p, "w").close()
+        os.utime(self.live_log, (1000, 1000))
+        os.utime(self.stale_log, (2000, 2000))              # the stale log is the newest in cwd's dir
+        p = mock.patch.object(self.ll.peerlog, "CLAUDE_PROJECTS", root)
+        p.start()
+        self.addCleanup(p.stop)
+        self.assertEqual(self.ll.claude_glob(self.cwd), os.path.join(here, "*.jsonl"))
+
+    def _live(self, sid):
+        return mock.patch.object(self.ll.peerlog, "claude_pane_session", return_value=sid)
+
+    def _no_screen_check(self):
+        return mock.patch.object(self.ll, "claude_matches_pane",
+                                 side_effect=AssertionError("the live session must win without a screen check"))
+
+    def test_live_log_is_found_in_another_project_dir(self):
+        with self._live(self.LIVE):
+            self.assertEqual(self.ll.claude_pane_live_log("%1"), self.live_log)
+        with self._live(None):
+            self.assertIsNone(self.ll.claude_pane_live_log("%1"), "no live session (no /proc, record unreadable)")
+        with self._live("33333333-4444-4555-8666-777777777777"):
+            self.assertIsNone(self.ll.claude_pane_live_log("%1"), "live session with no log yet (just after /clear)")
+
+    def test_adopt_pins_the_live_conversation_not_the_newest_stale_log(self):
+        with self._live(self.LIVE), self._no_screen_check():
+            self.assertEqual(self.ll.adopt_claude(self.cwd, "%1"), (self.live_log, "live"))
+
+    def test_adopt_without_a_live_session_keeps_the_old_order(self):
+        with self._live(None):
+            with mock.patch.object(self.ll, "claude_matches_pane", return_value=True):
+                self.assertEqual(self.ll.adopt_claude(self.cwd, "%1"), (self.stale_log, "pane"))
+            with mock.patch.object(self.ll, "claude_matches_pane", return_value=False):
+                self.assertEqual(self.ll.adopt_claude(self.cwd, "%1"), (self.stale_log, "mtime"))
+            os.unlink(self.stale_log)
+            with mock.patch.object(self.ll, "claude_matches_pane", return_value=False):
+                self.assertEqual(self.ll.adopt_claude(self.cwd, "%1"), (None, None))
+
+    def test_lock_claude_takes_the_live_conversation(self):
+        with self._live(self.LIVE), self._no_screen_check():
+            self.assertEqual(self.ll.lock_claude(self.cwd, set(), "%1", 0.0), self.live_log)
+
+    def test_refresh_moves_a_stale_pin_to_the_live_conversation_and_stays_there(self):
+        with self._live(self.LIVE), self._no_screen_check():
+            self.assertEqual(self.ll.refresh_claude_lock(self.stale_log, self.cwd, "%1", force=True), self.live_log)
+            self.assertEqual(self.ll.refresh_claude_lock(self.live_log, self.cwd, "%1", force=True), self.live_log)
+
+    def test_refresh_without_a_live_session_uses_the_screen_check_as_before(self):
+        with self._live(None), \
+             mock.patch.object(self.ll, "claude_matches_pane", side_effect=lambda f, pane: f == self.stale_log):
+            self.assertEqual(self.ll.refresh_claude_lock(self.live_log, self.cwd, "%1", force=True), self.stale_log)
+
+    def test_relay_adopt_uses_adopt_claude(self):
+        self.assertIs(relay.adopt_claude, relay.log_lock.adopt_claude)
+        src = inspect.getsource(relay)
+        self.assertIn('adopt_claude(cwd, panes["claude"])', src)
+
+
 class AutopilotMode(unittest.TestCase):
     """--autopilot（メンテナーの決定 2026-09-25）: 人間の判断待ちで止めず Codex が代理で答え、プラン／質問／停滞は
     上限で止めずに《収束の段》で必ず前へ進める。質問は全問に答えたことを relay が照合する。

@@ -27,6 +27,22 @@ def claude_glob(cwd):
     return os.path.join(peerlog.CLAUDE_PROJECTS, enc, "*.jsonl")
 
 
+def claude_pane_live_log(pane):
+    """ペインの claude の《今の》会話の jsonl を、どのプロジェクトの dir にあっても返す（無ければ None）。
+    Claude Code は会話の記録を、claude を動かしている場所の dir に書く。ペインの Claude が relay の
+    --dir と別の場所（例: worktree ではなく元のリポジトリ）で動いている時や、別の場所の会話を再開した時、
+    その記録は claude_glob(cwd) の外にある。cwd の dir だけを探すと、そこで一番新しい古い記録を
+    誤ピンし、「Claude の応答待ち」のまま止まる（2026-11-26〜12-04 実障害。--claude-log で避けていた）。
+    peer（peerlog.claude_jsonl）と同じく、~/.claude/sessions/<pid>.json の今のセッション ID
+    （peerlog.claude_pane_session）だけで探す。cmdline の --session-id は会話を再開すると食い違うので、
+    dir をまたいでは使わない。ID は全体で一意なので、どの dir の同名ファイルでも同じ会話。"""
+    sid = peerlog.claude_pane_session(pane)
+    if not sid:
+        return None
+    hits = sorted(glob.glob(os.path.join(peerlog.CLAUDE_PROJECTS, "*", sid + ".jsonl")))
+    return hits[0] if hits else None
+
+
 def codex_all():
     return peerlog.codex_all()
 
@@ -151,7 +167,27 @@ def claude_matches_pane(path, pane):
     return False
 
 
+def adopt_claude(cwd, pane):
+    """`--adopt` で、動いているペアの Claude の記録を決める。(path, how) を返す。how は
+    live（ペインの claude の今の会話。dir をまたいで探す）／ pane（cwd の dir の記録で画面と照合一致）／
+    mtime（照合できず cwd の dir の mtime 最新。誤ピンの可能性あり）／ None（記録が無い）。"""
+    live = claude_pane_live_log(pane)
+    if live:
+        return live, "live"
+    existing = sorted(glob.glob(claude_glob(cwd)), key=os.path.getmtime, reverse=True)
+    match = next((f for f in existing[:10] if claude_matches_pane(f, pane)), None)
+    if match:
+        return match, "pane"
+    if existing:
+        return existing[0], "mtime"
+    return None, None
+
+
 def lock_claude(cwd, seen, pane, baseline):
+    # 最優先: ペインの claude の今の会話（dir をまたいで探す。claude_pane_live_log）
+    live = claude_pane_live_log(pane)
+    if live:
+        return live
     files = sorted(glob.glob(claude_glob(cwd)), key=os.path.getmtime, reverse=True)
     freshset = {f for f in files if f not in seen}
     # 照合候補を「新規ファイル」に限定しない: /resume は relay 起動前から存在する旧 jsonl
@@ -270,8 +306,15 @@ def refresh_claude_lock(tracked_path, cwd, pane, force=False):
     if not force and now - _relock_at < _RELOCK_EVERY:
         return tracked_path
     _relock_at = now
+    # 最優先: ペインの claude の今の会話（dir をまたいで探す）。取れた時はそれが正なので、画面の照合で
+    # ほかのログへ乗り換えない。取れない時（/proc が無い・/clear の直後でまだ記録が無い）だけ下の照合。
+    live = claude_pane_live_log(pane)
+    if live:
+        if live != tracked_path:
+            dim(f"claude の今の会話へ乗り換え: {os.path.basename(live)}")
+        return live
     files = sorted(glob.glob(claude_glob(cwd)), key=os.path.getmtime, reverse=True)
-    tracked_ok = bool(tracked_path) and os.path.exists(tracked_path) \
+    tracked_ok =bool(tracked_path) and os.path.exists(tracked_path) \
         and claude_matches_pane(tracked_path, pane)
     if tracked_ok:
         tracked_mtime = os.path.getmtime(tracked_path)

@@ -138,6 +138,15 @@ task makes no progress across rounds) instead of guessing or spinning.
   approve edits" (no "bypass" wording), so the picker selects the first `Yes…` option.
 
 ### Fixed
+- **`--adopt` follows Claude's live conversation even when it lives under another project dir** — Claude Code
+  writes a conversation under the project dir of the place where `claude` runs. When the Claude pane ran
+  somewhere other than the relay's `--dir` (the pair's `--dir` was a git worktree while Claude ran in the main
+  repository), adopt / lock / refresh looked only in `--dir`'s project dir, found no match, fell back to the
+  newest log there ("ペイン照合できず mtime 最新にフォールバック") — an old, unrelated conversation — and waited for
+  Claude forever unless `--claude-log` was given. They now take the pane's live session from
+  `~/.claude/sessions/<pid>.json` first and find `<sessionId>.jsonl` in any project dir, the same lookup `peer`
+  already used. The screen check and the mtime fallback stay for when the live session is unknown (no `/proc`,
+  or just after `/clear` before the new log exists).
 - **The relay no longer stops (exit 7) after Claude receives a message from another Claude** — when a message
   from another Claude arrives (a subagent's hand-back from Claude Code 2.1.332, a cross-session message
   since 2.1.287), Claude Code writes a `queue-operation` enqueue row with no `content` key; the message body

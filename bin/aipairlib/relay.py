@@ -138,7 +138,7 @@ from .gate import run_gate, gate_or_message
 from .cli import build_parser
 from .log_lock import (claude_glob, codex_all, codex_cwd_matches, claude_matches_pane, lock_claude,
                        read_codex_since, codex_fallback, lock_codex, refresh_codex_lock,
-                       refresh_claude_lock)
+                       refresh_claude_lock, adopt_claude)
 from .review_protocol import (DEFAULT_POKE_CLAUDE, default_poke_codex, default_poke_claude, plan_poke_codex,
                               question_poke_codex, endless_poke_claude_pass, endless_poke_codex_next,
                               endless_poke_claude_next, plan_extra_comment, autopilot_poke_codex,
@@ -492,15 +492,14 @@ def main():
     if a.adopt:
         # 既存セッションの自動採用（明示ピンがある側はそちらを優先）
         if not tracked["claude"]:
-            existing = sorted(glob.glob(claude_glob(cwd)), key=os.path.getmtime, reverse=True)
-            match = next((f for f in existing[:10]
-                          if claude_matches_pane(f, panes["claude"])), None)
-            if match:
-                tracked["claude"] = match
-                dim(f"adopt: claude = {os.path.basename(match)}（ペイン内容と照合一致）")
-            elif existing:
-                tracked["claude"] = existing[0]
-                dim(f"adopt: claude = {os.path.basename(existing[0])}"
+            path, how = adopt_claude(cwd, panes["claude"])
+            tracked["claude"] = path
+            if how == "live":
+                dim(f"adopt: claude = {os.path.basename(path)}（ペインの claude の今の会話）")
+            elif how == "pane":
+                dim(f"adopt: claude = {os.path.basename(path)}（ペイン内容と照合一致）")
+            elif how == "mtime":
+                dim(f"adopt: claude = {os.path.basename(path)}"
                     "（ペイン照合できず mtime 最新にフォールバック — 誤ピンの可能性あり）")
             else:
                 log(c("warn", "adopt: このプロジェクトの Claude ログが見つからず → 新規セッションの出現待ちに切替"))
