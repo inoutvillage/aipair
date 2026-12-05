@@ -19,6 +19,10 @@
 # 点火は《確認してから》成功を返す: bridge の copy-mode を解除し打ちかけの入力行を破棄 → 送信直前に
 # bridge が idle シェルか再確認 → 投入後、relay のバナーが新しく出るまで待つ。確認できない／起動直後に
 # 終了した場合は bridge ペインの末尾を添えて exit 2（成功時は「起動を確認」と前景プロセス名を表示）。
+# bridge で peer-log（普通の `aipair` の、会話を見せるだけの画面）が動いていれば、前景のコマンド行で
+# peer-log と確かめてからその pid に SIGINT を送って止め、シェルに戻ってから relay に替える。ほかの物
+# （relay など）が動いていれば busy として exit 2（二重起動を避ける）。同じ bridge への点火は 1 本ずつ
+# （ロック）で、別の aipair-relay-here が点火中なら何も送らずに exit 2。
 #
 # env でも指定できる（優先順位: 引数 > 環境変数 > 既定）。send-keys 投入では呼び出し側の
 # env が bridge に届かないため、ここでフラグへ展開して渡す。--print で結果を確認できる:
@@ -52,6 +56,26 @@ is_shell_cmd() {
 # bridge の前景コマンドを《今この瞬間》取り直す（空文字＝取得失敗）。$BRIDGE 確定後にのみ呼ぶ。
 bridge_cmd_now() {
   tmux display-message -p -t "$BRIDGE" '#{pane_current_command}' 2>/dev/null
+}
+# bridge の前景が peer-log（普通の `aipair` が bridge で動かす、会話を見せるだけの画面）かを確かめる。
+# pane_current_command は peer-log も relay も python3 なので、それでは見分けられない。ペインのシェルの
+# tty の前景プロセスグループ（tpgid）の頭のコマンド行が「python… <…/peer-log> …」の時だけ真で、その pid を出す
+# （止める時はこの pid だけに SIGINT を送る。ペインへの C-c だと、その時の前景が何でも止めてしまう）。
+# 前景がシェル自身・ps が使えない・読めない時は偽（止めずに busy として中止する側に倒す）。$BRIDGE 確定後にのみ呼ぶ。
+bridge_peerlog_pid() {
+  local shpid fg args w
+  shpid="$(tmux display-message -p -t "$BRIDGE" '#{pane_pid}' 2>/dev/null)" || return 1
+  case "$shpid" in ''|*[!0-9]*) return 1 ;; esac
+  fg="$(ps -o tpgid= -p "$shpid" 2>/dev/null)" || return 1
+  fg="${fg//[[:space:]]/}"
+  case "$fg" in ''|*[!0-9]*|0) return 1 ;; esac
+  [ "$fg" != "$shpid" ] || return 1
+  args="$(ps -o args= -p "$fg" 2>/dev/null)" || return 1
+  read -r -a w <<< "$args"
+  [ "${#w[@]}" -ge 2 ] || return 1
+  case "${w[0]##*/}" in python*|Python*) : ;; *) return 1 ;; esac
+  [ "${w[1]##*/}" = peer-log ] || return 1
+  printf '%s' "$fg"
 }
 
 # ディレクトリの正準化。bin/aipair の canon_dir と同一ロジック（realpath + 大小文字/正規化を
@@ -210,9 +234,14 @@ fi
 
 # --- 二重起動ガード: bridge が idle シェルの時だけ点火する -------------------
 # （自ペイン実行時は不要: プロンプトからこのスクリプトを叩けている＝relay は走っていない）
-if [ "$RUN_IN_PLACE" != 1 ]; then
-  is_shell_cmd "$BRIDGE_CMD" \
-    || die "bridge ペイン($BRIDGE)が busy（current_command=$BRIDGE_CMD）。relay 走行中か collaborate(peer-log)モードの可能性。二重起動回避のため中止。停止は bridge で Ctrl-C 後に再実行。"
+# 例外は peer-log だけ: 見るだけの画面なので、止めても何も失わない。止めて relay に替える（REPLACE_PEERLOG=1）。
+REPLACE_PEERLOG=0
+if [ "$RUN_IN_PLACE" != 1 ] && ! is_shell_cmd "$BRIDGE_CMD"; then
+  if bridge_peerlog_pid >/dev/null; then
+    REPLACE_PEERLOG=1
+  else
+    die "bridge ペイン($BRIDGE)が busy（current_command=$BRIDGE_CMD）。relay 走行中の可能性（peer-log の画面なら止めて替えるが、前景のコマンド行で peer-log と確かめられなかった）。二重起動回避のため中止。停止は bridge で Ctrl-C 後に再実行。"
+  fi
 fi
 
 # --- env 既定の取り込み（明示引数が無い項目だけ）-----------------------------
@@ -329,8 +358,9 @@ LINE=""; for a in "${CMD[@]}"; do LINE+="$(sq "$a") "; done; LINE="${LINE% }"
 
 if [ "$DRYRUN" = 1 ]; then
   printf 'session : %s\n' "$SESSION"
-  printf 'bridge  : %s (cmd=%s)%s\n' "$BRIDGE" "$BRIDGE_CMD" \
-    "$([ "$RUN_IN_PLACE" = 1 ] && printf ' [このペインで直接実行]')"
+  printf 'bridge  : %s (cmd=%s)%s%s\n' "$BRIDGE" "$BRIDGE_CMD" \
+    "$([ "$RUN_IN_PLACE" = 1 ] && printf ' [このペインで直接実行]')" \
+    "$([ "$REPLACE_PEERLOG" = 1 ] && printf ' [peer-log を止めて relay に替える]')"
   printf 'dir     : %s\n' "$DIR"
   printf 'launch  : %s\n' "$LINE"
   exit 0
@@ -366,14 +396,46 @@ bridge_tail() {
   tmux capture-pane -p -t "$BRIDGE" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -5 | sed 's/^/    /'
 }
 
+# --- 同じ bridge への点火は 1 本ずつ（ロック）------------------------------------
+# 二つの aipair-relay-here が同じ bridge を同時に点火すると、片方が確かめた後・送る前の間に、もう片方が起こした
+# relay へ C-c や launch 行を送りうる（確かめ直しを増やしても隙は残る。Codex レビュー 2026-12-06 で再現）。
+# 掃除から起動の確認までをロックの中で行う。ロックは flock: このシェルが fd 9 でロックのファイルを開いたままにし、
+# python3（必須の依存）がその fd に LOCK_EX|LOCK_NB を掛ける。flock は開いたファイルに付くので python3 が終わっても
+# 残り、このプロセスが終われば（SIGKILL でも）OS が外す。だから「古いロックを回収する」処理が要らず、回収どうしが
+# 重なって他の持ち主のロックを消すこともない（mkdir のロックでは起きた。同レビュー）。ファイルは消さない。
+# 取れなければ何も送らずに中止する（先の 1 本が relay を起こすので、待つ意味はない）。ロック中に起こす子は tmux の
+# クライアント・ps など短命なものだけ（fd 9 を受け継いで長く残る物は無い。tmux サーバーは上の has-session で既にある）。
+SOCK_PATH="$(tmux display-message -p -t "$BRIDGE" '#{socket_path}' 2>/dev/null)" \
+  || die "bridge ペイン($BRIDGE)の tmux サーバーを確かめられません（tmux 失敗）。何も送っていません。"
+LOCK_ROOT="${TMPDIR:-/tmp}/aipair-relay-here-$(id -u)"
+mkdir -p "$LOCK_ROOT" 2>/dev/null && chmod 700 "$LOCK_ROOT" 2>/dev/null \
+  || die "ロックの置き場を作れません: $LOCK_ROOT（何も送っていません）"
+LOCK="$LOCK_ROOT/$(printf '%s|%s' "$SOCK_PATH" "$BRIDGE" | cksum | awk '{print $1}').flock"
+exec 9>>"$LOCK" || die "ロックのファイルを開けません: $LOCK（何も送っていません）"
+if ! python3 -c 'import fcntl, os, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(1)
+os.ftruncate(9, 0)
+os.write(9, (sys.argv[1] + "\n").encode())' "$$"; then
+  holder="$(head -n1 "$LOCK" 2>/dev/null)"
+  die "別の aipair-relay-here（pid ${holder:-確認中}）が同じ bridge ペイン($BRIDGE)を点火しています。二重起動回避のため中止（何も送っていません）。"
+fi
+
 # 掃除の前に前景コマンドを取り直す: 上の busy ガードは bridge 検出時のスナップショットなので、その後に
 # 別の relay が起動していると C-c でそのプロセスを殺してしまう。取得不能（空）も busy 扱いで止める。
 cmd_now="$(bridge_cmd_now)" \
   || die "bridge ペイン($BRIDGE)の前景コマンドを取得できません（tmux 失敗）。busy かどうか判断できないため中止（何も送っていません）。"
 [ -n "$cmd_now" ] \
   || die "bridge ペイン($BRIDGE)の前景コマンドが空です。busy かどうか判断できないため中止（何も送っていません）。"
-is_shell_cmd "$cmd_now" \
-  || die "bridge ペイン($BRIDGE)が busy になりました（current_command=$cmd_now）。二重起動回避のため中止（何も送っていません）。"
+# peer-log を替える時も、ロックを取った後でもう一度 peer-log と確かめ、その pid を止める相手に決める。
+# 最初にシェルだった bridge が今 peer-log でも替えない（呼んだ時に見た物だけを止める）。
+PEERLOG_PID=""
+if ! is_shell_cmd "$cmd_now"; then
+  { [ "$REPLACE_PEERLOG" = 1 ] && PEERLOG_PID="$(bridge_peerlog_pid)"; } \
+    || die "bridge ペイン($BRIDGE)が busy になりました（current_command=$cmd_now）。二重起動回避のため中止（何も送っていません）。"
+fi
 
 # 基準値は「送る前」に取る。ここで読めないなら点火を検証できない → 撃たずに中止（fail-closed）。
 BASE="$(banner_count)" \
@@ -391,9 +453,27 @@ case "$in_mode" in
      sleep 0.2 ;;
   *) die "bridge ペイン($BRIDGE)の copy-mode 状態が想定外です（pane_in_mode=${in_mode:-空}）。中止（何も送っていません）。" ;;
 esac
+if [ -n "$PEERLOG_PID" ]; then
+  # 確かめた peer-log の pid にだけ SIGINT を送り、シェルに戻るのを待つ（ふつうは 0.1 秒ほど）。戻らなければ送らずに中止。
+  kill -INT "$PEERLOG_PID" 2>/dev/null \
+    || die "bridge ペイン($BRIDGE)の peer-log（pid $PEERLOG_PID）に SIGINT を送れません。launch は送っていません。"
+  back=0; SECONDS=0
+  while [ "$SECONDS" -lt 5 ]; do
+    cmd_now="$(bridge_cmd_now)" || cmd_now=""
+    if [ -n "$cmd_now" ] && is_shell_cmd "$cmd_now"; then back=1; break; fi
+    sleep 0.2
+  done
+  [ "$back" = 1 ] \
+    || die "bridge ペイン($BRIDGE)の peer-log（pid $PEERLOG_PID）に SIGINT を送ったが、5 秒たってもシェルに戻りません（current_command=${cmd_now:-取得できない}）。launch は送っていません。"
+fi
 # 打ちかけの入力が残っていると launch 行と連結して別コマンドになる → 行を破棄する（PS2 継続行の解消も兼ねる）
 tmux send-keys -t "$BRIDGE" C-c || die "bridge ペイン($BRIDGE)へ C-c を送れません（何も送っていません）。"
 sleep 0.3
+if [ -n "$PEERLOG_PID" ]; then
+  # peer-log の出力（会話の中の文）にバナーの文字列が出ていた時に数え違えないよう、止まった後で数え直す。
+  BASE="$(banner_count)" \
+    || die "bridge ペイン($BRIDGE)の内容を読めません（capture-pane 失敗）。peer-log は止めましたが、点火を検証できないため中止（launch は送っていません）。"
+fi
 
 # 送信直前にもう一度確認: 掃除・待機の間に別 relay が起動していたら、走っているプロセスへ launch 文字列を
 # 打ち込むことになる。ここで止めれば launch は送っていない。
@@ -442,5 +522,8 @@ if is_shell_cmd "$cmd_now"; then
 fi
 printf 'relay 点火: session=%s / bridge=%s（起動を確認・前景=%s）\n' "$SESSION" "$BRIDGE" "$cmd_now"
 printf '  %s\n' "$LINE"
+if [ -n "$PEERLOG_PID" ]; then
+  printf '  bridge の peer-log（見るだけの画面）は止めて relay に替えた。relay が終わると bridge はシェルに戻る（見直すなら peer-log both --watch）。\n'
+fi
 printf '  → 会話は  peer / peer-log both  で追える。停止は bridge ペインで Ctrl-C。\n'
 exit 0

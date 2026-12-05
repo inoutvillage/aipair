@@ -138,6 +138,19 @@ task makes no progress across rounds) instead of guessing or spinning.
   approve edits" (no "bypass" wording), so the picker selects the first `Yes…` option.
 
 ### Fixed
+- **`aipair-relay-here` starts a relay on a pair launched with plain `aipair`** — the bridge of a plain
+  `aipair` runs `peer-log both --watch`, a read-only view. `#{pane_current_command}` shows `python3` for both
+  `peer-log` and the relay, so relay-here refused every such pair as busy and the user had to press Ctrl-C in
+  the bridge first. It now reads the command line of the bridge's foreground process (the `tpgid` of the
+  pane shell's tty) and, only when that is `python… …/peer-log …`, checks it again, sends SIGINT to that
+  pid alone, waits up to 5 s for the shell, and fires the relay as usual. Anything else in the bridge — a
+  relay, or a process it cannot read — is still refused as busy (exit 2), and `--print` says when it
+  would replace `peer-log`. Ignitions of one bridge are now serialised by a lock (`flock` through python3's
+  `fcntl` on `${TMPDIR:-/tmp}/aipair-relay-here-<uid>/<per-bridge>.flock`, kept open on fd 9, so the OS
+  drops it when the run ends — even on SIGKILL — and there is no stale-lock reclaim to race): two
+  concurrent `aipair-relay-here` runs could otherwise both pass their checks, and the later one sent Ctrl-C
+  and its launch line into the relay the earlier one had just started. A run that finds the lock held
+  sends nothing and exits 2.
 - **`--adopt` follows Claude's live conversation even when it lives under another project dir** — Claude Code
   writes a conversation under the project dir of the place where `claude` runs. When the Claude pane ran
   somewhere other than the relay's `--dir` (the pair's `--dir` was a git worktree while Claude ran in the main
