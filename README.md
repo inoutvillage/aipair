@@ -409,7 +409,8 @@ relay は人間の判断待ちで止まらず、**Codex が人間（依頼者）
 ### relay の再点火（`aipair-relay-here`）
 
 relay が終了して往復が止まった後、新しい仕事があれば **`aipair-relay-here`**（ペア内の claude / codex / bridge
-どのペインからでも）で relay を 1 本だけ再点火できる（`--adopt` で既存ペアに乗る。bridge が busy なら二重起動を避けて exit 2）。
+どのペインからでも）で relay を 1 本だけ再点火できる（`--adopt` で既存ペアに乗る。bridge が busy なら二重起動を避けて exit 2。
+ただし普通の `aipair` の bridge で動く `peer-log`（見るだけの画面）は busy に数えず、止めて relay に替える）。
 Claude からは `aipair-relay` スキルでも同じことができる。**オンデマンド専用＝自動再起動はしない**（`[AIPAIR_REVIEW_OK]` の直後に
 無条件で再点火すると、Codex がまた即 `[AIPAIR_REVIEW_OK]` → 延々ループになるため）。
 `--adopt` が追う Claude の記録は、Claude ペインで動いている claude の《今の》会話（`~/.claude/sessions/<pid>.json`。`peer` と同じ）で、
@@ -427,6 +428,14 @@ aipair-relay-here --start-side codex                                            
 入力行に打ちかけの文字が残っていて launch 行と連結し `command not found`、relay は立たないのに exit 0 だった）:
 
 - 送信前に bridge ペインの copy-mode を解除し、**打ちかけの入力行を破棄**する（残っていると launch 行と連結して別コマンドになる）
+- 同じ bridge への点火は **1 本ずつ**。掃除から起動の確認までをロックの中で行い、別の `aipair-relay-here` が点火中なら
+  **何も送らずに** exit 2。ロックは `${TMPDIR:-/tmp}/aipair-relay-here-<uid>/<bridge ごと>.flock` への `flock`（python3 の
+  `fcntl`）で、プロセスが終われば（SIGKILL でも）OS が外す。古いロックを回収する処理は無く、ファイルは消さない
+- bridge で **`peer-log` が動いていれば止めてから送る**。tmux の前景コマンド名は peer-log も relay も `python3` で
+  見分けられないので、bridge のシェルの tty の前景プロセスのコマンド行（`python… …/peer-log …`）で確かめ、ロックを
+  取った後にも確かめ直して、**その pid にだけ** SIGINT を送る（ペインへの C-c は、その時の前景が何でも止めてしまう）。
+  シェルに戻るまで最大 5 秒待ち、戻らなければ**何も送らずに**中止する。確かめられない時（`ps` が使えない等）は
+  止めずに busy として exit 2。relay が終わると bridge はシェルに戻る（peer-log は自動では戻らない）
 - **送信直前にもう一度** bridge が idle シェルであることを確認する（その間に別 relay が起動していたら、**何も送らずに**中止）
 - 送信後、relay のバナー（`┌─ aipair-relay`）が**新しく 1 つ増える**まで待つ（上限 `AIPAIR_IGNITE_TIMEOUT`・既定 8 秒。
   古いバナーが画面に残っていても件数比較なので誤検知しない）

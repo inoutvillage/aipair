@@ -44,7 +44,10 @@ aipair-relay-here [rounds N] [stop "フレーズ"] [stop-side codex|claude|both]
   - 「Codex から始めて」「Codex の返事を待つところから」 → `--start-side codex`（**役割は変わらない**。最初に Codex の
     完了を待ち、その結果を Claude に渡して通常の往復に入るだけ）
 - relay は **bridge ペイン**で走り出す。呼んだ側のターンはすぐ戻る（ブロックしない）。
-- **二重起動はガードされる**: bridge が busy（relay 走行中 / peer-log watch 中）なら exit 2 で中止する。その旨をユーザーに伝える。
+- **二重起動はガードされる**: bridge で relay などが動いている、または別の `aipair-relay-here` が同じ bridge を点火中なら、
+  exit 2 で中止する。その旨をユーザーに伝える。
+- 普通の `aipair` の bridge で動く **peer-log（見るだけの画面）は busy に数えない**。止めて relay に替え、成功の表示にその旨が出る。
+  relay が終わると bridge はシェルに戻る（peer-log は自動では戻らない）。
 
 ## 連続モード（endless・2026-08-16 追加）
 
