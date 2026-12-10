@@ -38,13 +38,14 @@ from .loglib import claude_done_ts, codex_done_ts, turn_texts
 from .log_lock import (lock_claude, lock_codex, refresh_claude_lock, refresh_codex_lock,
                        claude_matches_pane)
 from .dialoglib import (detect_plan_dialog, detect_question_dialog, scrape_questions,
-                        send_plan_feedback, send_question_answer, PLAN_QUESTION)
+                        send_plan_feedback, send_question_answer, PLAN_QUESTION, DIALOG_PASTE_LIMIT)
 from .deliverylib import press, poke
 from .gate import gate_or_message
 from .corelib import hit_stop, oneline
 from .review_protocol import (plan_poke_codex, question_poke_codex, question_fill_poke, autopilot_plan_extra,
                               autopilot_question_extra, autopilot_stall_poke_codex,
-                              autopilot_no_progress_poke_claude, REVIEW_OK_POKE_CLAUDE, REVIEW_HR_POKE_CLAUDE)
+                              autopilot_no_progress_poke_claude, REVIEW_OK_POKE_CLAUDE, REVIEW_HR_POKE_CLAUDE,
+                              with_claude_note)
 from . import autopilot_flow
 from .plan_flow import decide_plan_action
 from .question_flow import decide_question_action, handle_question_answer, decide_question_relay
@@ -465,8 +466,12 @@ class StateMachine:
     def __init__(self, a, *, panes, own, cwd, tracked, claude_seen, codex_seen, baseline,
                  sg, rg, bw, poke_codex, poke_codex_next, poke_claude, poke_claude_pass,
                  poke_claude_next, stop_phrases, next_ask_phrases, all_done_phrases,
-                 human_required_phrases=(), vg=None):
+                 human_required_phrases=(), vg=None, claude_note=""):
         self.a = a
+        # Claude へ送る全文面の末尾に足す一文（返答の言語の指示・review_protocol.REPLY_LANG_NOTE）。空なら足さない。
+        # 足すのは run() の《Claude 宛ての送り口》3 つ（poke / プランの修正依頼 / 質問への回答）だけで、Claude へ
+        # 文面を送る経路はすべてそこを通す（tests/relay-parsers.py の ClaudeReplyNote が直書きの送信を拒む）。
+        self.claude_note = claude_note
         # VersionGuard（schema_guard.py）: Claude のダイアログに触れる直前の版の再判定。未指定は flags のみ。
         self.vg = vg if vg is not None else _NoVersionGuard()
         self.panes = panes
@@ -503,6 +508,22 @@ class StateMachine:
         stop_phrases, next_ask_phrases, all_done_phrases = (self.stop_phrases, self.next_ask_phrases,
                                                             self.all_done_phrases)
         human_required_phrases = self.human_required_phrases
+        claude_note = self.claude_note
+
+        # --- Claude 宛ての送り口（返答の言語の指示を必ず末尾に足す）------------------------------------
+        # Claude ペインへ文面を送るのは、この 3 つからだけにする。Codex 宛ての poke には足さない。
+        def poke_claude_pane(text, **kw):
+            return poke(panes["claude"], with_claude_note(text, claude_note), **kw)
+
+        def plan_feedback_to_claude(dialog, text, approve, watch=None):
+            return send_plan_feedback(panes["claude"], dialog,
+                                      with_claude_note(text, claude_note, DIALOG_PASTE_LIMIT),
+                                      approve=approve, watch=watch)
+
+        def question_answer_to_claude(qdlg, text, watch=None):
+            return send_question_answer(panes["claude"], qdlg,
+                                        with_claude_note(text, claude_note, DIALOG_PASTE_LIMIT), watch=watch)
+
         # P1-2: 質問リレーで Codex に HUMAN_REQUIRED を宣言させる際に表示する sentinel トークン。
         # 通常モードで --human-required を空にした場合は None（質問 HR 経路を案内しない）。
         hr_token = human_required_phrases[0] if human_required_phrases else None
@@ -621,8 +642,8 @@ class StateMachine:
                 return
             why = "poke失敗"
             try:
-                sent = poke(panes["claude"], text, confirm=claude_poke_confirm(),
-                            badge=tracked["claude"] is None, busy_wait=bw)
+                sent = poke_claude_pane(text, confirm=claude_poke_confirm(),
+                                        badge=tracked["claude"] is None, busy_wait=bw)
             except (subprocess.CalledProcessError, OSError) as e:
                 sent, why = None, f"tmux エラー: {e}"
             if sent:
@@ -716,8 +737,8 @@ class StateMachine:
                             if gate_msg is None:
                                 code = 6; break
                         if gate_msg:      # stop phrase seen but the gate failed → back to Claude, not to Codex
-                            sent = poke(panes["claude"], gate_msg, confirm=claude_poke_confirm(),
-                                        badge=tracked["claude"] is None, busy_wait=bw)
+                            sent = poke_claude_pane(gate_msg, confirm=claude_poke_confirm(),
+                                                    badge=tracked["claude"] is None, busy_wait=bw)
                         else:
                             sent = poke(panes["codex"], poke_codex_next if ask_next else poke_codex,
                                         confirm=codex_poke_confirm(), busy_wait=bw)
@@ -797,9 +818,9 @@ class StateMachine:
                                         print("\a", end="", flush=True)
                                         code = 5
                                         break
-                                    if not send_question_answer(panes["claude"], qdlg_now,
-                                                                autopilot_flow.FORCE_QUESTION_ANSWER,
-                                                                watch=claude_watch()):
+                                    if not question_answer_to_claude(qdlg_now,
+                                                                     autopilot_flow.FORCE_QUESTION_ANSWER,
+                                                                     watch=claude_watch()):
                                         print(c("warn", "│ ■ 質問回答の送信を確認できず（Enter失敗）。"
                                                         "状態遷移せず停止します。回答はコンポーザに残っています。"), flush=True)
                                         print("\a", end="", flush=True)
@@ -884,8 +905,8 @@ class StateMachine:
                         elif decision.action == "approve_feedback":
                             log("◆ " + c("ok", "Codex がプラン承認（付帯コメントあり）")
                                 + " → feedback付きで承認（shift+tab）")
-                            if not send_plan_feedback(panes["claude"], dialog, decision.payload, approve=True,
-                                                      watch=claude_watch()):
+                            if not plan_feedback_to_claude(dialog, decision.payload, approve=True,
+                                                           watch=claude_watch()):
                                 print(c("warn", "│ ■ feedback付き承認（Shift+Tab）の成立を確認できず。"
                                                 "状態遷移せず停止します。"), flush=True)
                                 print("\a", end="", flush=True)
@@ -913,8 +934,8 @@ class StateMachine:
                         else:  # "changes"
                             log("◆ " + c("codex", "Codex が修正を要求")
                                 + " → 「Tell Claude what to change」で送信")
-                            if not send_plan_feedback(panes["claude"], dialog, decision.payload, approve=False,
-                                                      watch=claude_watch()):
+                            if not plan_feedback_to_claude(dialog, decision.payload, approve=False,
+                                                           watch=claude_watch()):
                                 print(c("warn", "│ ■ プラン修正依頼の送信を確認できず（Enter失敗）。"
                                                 "状態遷移せず停止します。"), flush=True)
                                 print("\a", end="", flush=True)
@@ -1004,8 +1025,7 @@ class StateMachine:
                                 print("\a", end="", flush=True)
                                 code = 5
                                 break
-                            if not send_question_answer(panes["claude"], qdlg, answer,
-                                                        watch=claude_watch()):
+                            if not question_answer_to_claude(qdlg, answer, watch=claude_watch()):
                                 # ダイアログは chat 押下で既に閉じており、未送信のまま state を
                                 # 進めると永久停止する（Codex レビュー指摘）→ 明示停止
                                 print(c("warn", "│ ■ 質問回答の送信を確認できず（Enter失敗）。"
@@ -1215,20 +1235,19 @@ class StateMachine:
                         if back == "plan_tell":
                             log("◆ " + c("claude", "Claude はプラン承認待ち")
                                 + " → レビューを「Tell Claude what to change」経由で配達")
-                            delivered_back = send_plan_feedback(panes["claude"], dialog, back_text, approve=False,
-                                                                watch=claude_watch())
+                            delivered_back = plan_feedback_to_claude(dialog, back_text, approve=False,
+                                                                     watch=claude_watch())
                         elif back == "question_chat":
                             log("◆ " + c("claude", "Claude は質問ダイアログ表示中")
                                 + " → レビューを「Chat about this」経由で配達")
-                            delivered_back = send_question_answer(panes["claude"], qdlg, back_text,
-                                                                  watch=claude_watch())
+                            delivered_back = question_answer_to_claude(qdlg, back_text, watch=claude_watch())
                         else:  # back == "poke"（ダイアログ無し）
                             # Claude 宛: 画面バッジは信用しない（badge=False）。ログ未特定の
                             # 劣化時のみバッジにフォールバックし、その旨を可視化する
                             if tracked["claude"] is None:
                                 dim("Claude ログ未特定 → 送信検証を画面バッジにフォールバック（信頼度低）")
-                            new_probe = poke(panes["claude"], msg_claude, confirm=claude_poke_confirm(),
-                                             badge=tracked["claude"] is None, busy_wait=bw)
+                            new_probe = poke_claude_pane(msg_claude, confirm=claude_poke_confirm(),
+                                                         badge=tracked["claude"] is None, busy_wait=bw)
                             if not new_probe:
                                 print(c("warn", "│ ■ Claude への依頼を配達できず（poke失敗）。状態遷移せず停止します。"), flush=True)
                                 print("\a", end="", flush=True)

@@ -20,10 +20,11 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$W/bin/claude"; cp "$W/bin/claude" "$W
 cat > "$W/bin/aipair-relay" <<SHIM
 #!/usr/bin/env bash
 { printf 'ARGV: %s\\n' "\$*"
-  printf 'GATE=[%s] NVG=[%s] AUD=[%s] TIMEOUT=[%s] ROUNDS=[%s] AUS=[%s] NSP=[%s] HR=[%s]\\n' \\
+  printf 'GATE=[%s] NVG=[%s] AUD=[%s] TIMEOUT=[%s] ROUNDS=[%s] AUS=[%s] NSP=[%s] HR=[%s] NRL=[%s]\\n' \\
     "\${AIPAIR_GATE:-}" "\${AIPAIR_NO_VERSION_GATE:-}" "\${AIPAIR_ALLOW_UNTESTED_DIALOGS:-}" \\
     "\${AIPAIR_GATE_TIMEOUT:-}" "\${AIPAIR_GATE_ROUNDS:-}" \\
-    "\${AIPAIR_ALLOW_UNTESTED_SCHEMA:-}" "\${AIPAIR_NO_SCHEMA_PROBE:-}" "\${AIPAIR_HUMAN_REQUIRED:-}"
+    "\${AIPAIR_ALLOW_UNTESTED_SCHEMA:-}" "\${AIPAIR_NO_SCHEMA_PROBE:-}" "\${AIPAIR_HUMAN_REQUIRED:-}" \\
+    "\${AIPAIR_NO_REPLY_LANG:-}"
 } > $W/relay-argv
 SHIM
 chmod +x "$W"/bin/*
@@ -61,7 +62,7 @@ echo "# [1] aipair loop into an EXISTING server forwards gate + version env as f
 rm -f "$W/relay-argv"
 AIPAIR_NO_VERSION_GATE=1 AIPAIR_ALLOW_UNTESTED_DIALOGS=1 AIPAIR_GATE='npm test' \
   AIPAIR_GATE_TIMEOUT=120 AIPAIR_GATE_ROUNDS=2 AIPAIR_ALLOW_UNTESTED_SCHEMA=1 AIPAIR_NO_SCHEMA_PROBE=1 \
-  AIPAIR_CLAUDE_FLAGS='' AIPAIR_CODEX_FLAGS='' \
+  AIPAIR_NO_REPLY_LANG=1 AIPAIR_CLAUDE_FLAGS='' AIPAIR_CODEX_FLAGS='' \
   AIPAIR_UNSAFE=1 timeout 8 script -qec "aipair loop '$W/proj'" /dev/null >/dev/null 2>&1 || true
 if wait_file "$W/relay-argv"; then
   argv="$(cat "$W/relay-argv")"
@@ -75,17 +76,19 @@ if wait_file "$W/relay-argv"; then
   chk_has "$argv" "GATE=[npm test]" "relay env sees AIPAIR_GATE"
   chk_has "$argv" "AUS=[1]" "relay env sees AIPAIR_ALLOW_UNTESTED_SCHEMA"
   chk_has "$argv" "NSP=[1]" "relay env sees AIPAIR_NO_SCHEMA_PROBE"
+  chk_has "$argv" "--no-reply-lang" "aipair loop → --no-reply-lang"
+  chk_has "$argv" "NRL=[1]" "relay env sees AIPAIR_NO_REPLY_LANG"
 else n=$((n+1)); echo "FAIL aipair loop: relay was never launched"; fail=1; fi
 reset_server
 
 echo "# [1b] a STALE AIPAIR_* in an existing server is overridden by the current (empty) value"
 # Start the server carrying stale values; then launch with the vars empty.
 AIPAIR_GATE='stale gate' AIPAIR_NO_VERSION_GATE=1 AIPAIR_ALLOW_UNTESTED_DIALOGS=1 \
-  AIPAIR_ALLOW_UNTESTED_SCHEMA=1 AIPAIR_NO_SCHEMA_PROBE=1 \
+  AIPAIR_ALLOW_UNTESTED_SCHEMA=1 AIPAIR_NO_SCHEMA_PROBE=1 AIPAIR_NO_REPLY_LANG=1 \
   "$REAL_TMUX" -L "$SOCKET" new-session -d -s pre -c /tmp
 rm -f "$W/relay-argv"
 AIPAIR_GATE='' AIPAIR_NO_VERSION_GATE='' AIPAIR_ALLOW_UNTESTED_DIALOGS='' \
-  AIPAIR_ALLOW_UNTESTED_SCHEMA='' AIPAIR_NO_SCHEMA_PROBE='' \
+  AIPAIR_ALLOW_UNTESTED_SCHEMA='' AIPAIR_NO_SCHEMA_PROBE='' AIPAIR_NO_REPLY_LANG='' \
   AIPAIR_CLAUDE_FLAGS='' AIPAIR_CODEX_FLAGS='' \
   AIPAIR_UNSAFE=1 timeout 8 script -qec "aipair loop '$W/proj'" /dev/null >/dev/null 2>&1 || true
 if wait_file "$W/relay-argv"; then
@@ -97,6 +100,8 @@ if wait_file "$W/relay-argv"; then
   chk_has "$envl" "AUD=[]" "relay env AIPAIR_ALLOW_UNTESTED_DIALOGS neutralized (was 1)"
   chk_has "$envl" "AUS=[]" "relay env AIPAIR_ALLOW_UNTESTED_SCHEMA neutralized (was 1)"
   chk_has "$envl" "NSP=[]" "relay env AIPAIR_NO_SCHEMA_PROBE neutralized (was 1)"
+  n=$((n+1)); if printf '%s' "$argv" | grep -qF -- "--no-reply-lang"; then echo "FAIL stale --no-reply-lang leaked into argv: $argv"; fail=1; else echo "ok   no stale --no-reply-lang flag"; fi
+  chk_has "$envl" "NRL=[]" "relay env AIPAIR_NO_REPLY_LANG neutralized (was 1)"
 else n=$((n+1)); echo "FAIL aipair loop (stale): relay never launched"; fail=1; fi
 reset_server
 
@@ -136,7 +141,7 @@ BR="$("$REAL_TMUX" -L "$SOCKET" split-window -t pair -P -F '#{pane_id}' -c "$W/p
 "$REAL_TMUX" -L "$SOCKET" select-pane -t "$BR" -T bridge
 P0="$("$REAL_TMUX" -L "$SOCKET" list-panes -t pair -F '#{pane_id}' | head -1)"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$P0" \
-  "AIPAIR_RELAY_BIN='$STUB' AIPAIR_NO_VERSION_GATE=1 AIPAIR_GATE='pytest -q' AIPAIR_HUMAN_REQUIRED='[HR_TEST]' AIPAIR_AUTOPILOT=1 aipair-relay-here --session pair --print > '$W/rh.out' 2>&1" Enter
+  "AIPAIR_RELAY_BIN='$STUB' AIPAIR_NO_VERSION_GATE=1 AIPAIR_GATE='pytest -q' AIPAIR_HUMAN_REQUIRED='[HR_TEST]' AIPAIR_AUTOPILOT=1 AIPAIR_NO_REPLY_LANG=1 aipair-relay-here --session pair --print > '$W/rh.out' 2>&1" Enter
 if wait_file "$W/rh.out"; then
   line="$(grep -E '^launch' "$W/rh.out" || cat "$W/rh.out")"
   chk_has "$line" "--no-version-gate" "relay-here → --no-version-gate"
@@ -147,6 +152,8 @@ if wait_file "$W/rh.out"; then
   chk_has "$line" "AIPAIR_HUMAN_REQUIRED=" "relay-here pins AIPAIR_HUMAN_REQUIRED on the command"
   chk_has "$line" "'--autopilot'" "relay-here → --autopilot (AIPAIR_AUTOPILOT=1)"
   chk_has "$line" "AIPAIR_AUTOPILOT=" "relay-here pins AIPAIR_AUTOPILOT on the command"
+  chk_has "$line" "'--no-reply-lang'" "relay-here → --no-reply-lang (AIPAIR_NO_REPLY_LANG=1)"
+  chk_has "$line" "AIPAIR_NO_REPLY_LANG=" "relay-here pins AIPAIR_NO_REPLY_LANG on the command"
 else n=$((n+1)); echo "FAIL relay-here produced no output"; sed 's/^/     /' "$W/rh.out" 2>/dev/null || true; fail=1; fi
 reset_server
 

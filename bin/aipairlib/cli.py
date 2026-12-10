@@ -109,6 +109,10 @@ def build_parser(description=""):
     ap.add_argument("--poke-claude", default=None,
                     help="default: レビュー対応の依頼（人間待ち sentinel の案内付き）")
     ap.add_argument("--poke-codex", default=None, help="default references the stop phrase")
+    ap.add_argument("--no-reply-lang", action="store_true", default=_env_bool("AIPAIR_NO_REPLY_LANG"),
+                    help="Claude へ送る全文面の末尾に足す《返答は日本語で》の指示を付けない"
+                         "（既定は付ける。--poke-claude で差し替えた文面・ダイアログ経由の Codex の返答にも付く。"
+                         "Codex 宛てには付けない / env AIPAIR_NO_REPLY_LANG）")
     ap.add_argument("--plan-rounds", type=int, default=5,
                     help="max plan-review rounds per plan (default 5)。--autopilot では停止せず、超えたら収束→承認へ")
     ap.add_argument("--plan-ok", default=_env_str("AIPAIR_PLAN_OK", "[AIPAIR_PLAN_APPROVED]"),

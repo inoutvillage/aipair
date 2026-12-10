@@ -142,7 +142,7 @@ from .log_lock import (claude_glob, codex_all, codex_cwd_matches, claude_matches
 from .review_protocol import (DEFAULT_POKE_CLAUDE, default_poke_codex, default_poke_claude, plan_poke_codex,
                               question_poke_codex, endless_poke_claude_pass, endless_poke_codex_next,
                               endless_poke_claude_next, plan_extra_comment, autopilot_poke_codex,
-                              autopilot_poke_claude, AUTOPILOT_ENDLESS_NOTE)
+                              autopilot_poke_claude, AUTOPILOT_ENDLESS_NOTE, REPLY_LANG_NOTE)
 from .logs import c, log, dim, configure
 
 # corelib (pure helpers)
@@ -356,6 +356,9 @@ def main():
     if a.autopilot:
         poke_claude_pass += AUTOPILOT_ENDLESS_NOTE
         poke_claude_next += AUTOPILOT_ENDLESS_NOTE
+    # Claude へ送る全文面（--poke-claude で差し替えた文面・ダイアログ経由の Codex の返答も含む）の末尾に足す、
+    # 返答の言語の指示。足すのは StateMachine の《Claude 宛ての送り口》で、ここでは一文を決めるだけ。
+    claude_note = "" if getattr(a, "no_reply_lang", False) else REPLY_LANG_NOTE
     # endless の 2 終端（ALL_DONE / HUMAN_REQUIRED）はどちらも sentinel が必須。空だとプロンプトは既定
     # sentinel を出すのに検出リストが空になり、その終端へ遷移しても認識できず max-rounds まで続く
     # （prompt と検出の食い違い）→ fail-closed で拒否する。
@@ -426,6 +429,8 @@ def main():
             + (f" / レビュー停滞 {a.stall_rounds} 往復→打破依頼→合格指示→強制合格" if a.stall_rounds else ""))
     if a.gate:
         log(f"停止ゲート={a.gate}（timeout {a.gate_timeout}s / 差し戻し上限 {a.gate_rounds} 回）")
+    log("Claude への返答の言語の指示=" + ("on（日本語・Claude 宛ての全文面の末尾に付ける）" if claude_note
+                                  else "off（--no-reply-lang / AIPAIR_NO_REPLY_LANG）"))
     for name, det, tst, status in vrows:
         where = version_source_note(name, vinfo[name]["source"])
         if status == "ok":
@@ -542,6 +547,7 @@ def main():
         poke_claude_pass=poke_claude_pass, poke_claude_next=poke_claude_next,
         stop_phrases=stop_phrases, next_ask_phrases=next_ask_phrases,
         all_done_phrases=all_done_phrases, human_required_phrases=human_required_phrases,
+        claude_note=claude_note,
     ).run()
 
 

@@ -15,6 +15,10 @@ from .loglib import make_fragment
 from .tmuxlib import capture_pane, tmux
 from . import deliverylib   # dialog <-> delivery cycle: import the module, use deliverylib.X at call-time
 
+# ダイアログ経由（プランの修正依頼・質問への回答）で貼り付ける本文の上限。末尾に返答の言語の指示を足す側
+# （review_protocol.with_claude_note）も同じ上限で本文を切り、指示が切り落とされないようにする。
+DIALOG_PASTE_LIMIT = 4000
+
 
 def dialog_on_screen(pane):
     """Claude の選択ダイアログ（プラン承認/AskUserQuestion）が表示中か。
@@ -82,7 +86,7 @@ def send_plan_feedback(pane, dialog, text, approve, watch=None):
     None のときは画面バッジにフォールバック（ログ未特定時のみ・信頼度低）。"""
     deliverylib.press(pane, dialog["tell"])
     time.sleep(0.8)
-    deliverylib.paste_text(pane, text[:4000])
+    deliverylib.paste_text(pane, text[:DIALOG_PASTE_LIMIT])
     time.sleep(0.5)
     confirm = None
     if watch is not None:
@@ -242,6 +246,6 @@ def send_question_answer(pane, qdlg, text, watch=None):
         watch.reset()
         frag = make_fragment(text)
         confirm = lambda: watch.claude_input(frag)
-    deliverylib.paste_text(pane, text[:4000])
+    deliverylib.paste_text(pane, text[:DIALOG_PASTE_LIMIT])
     time.sleep(0.5)
     return deliverylib.submit_enter(pane, confirm=confirm, badge=confirm is None)

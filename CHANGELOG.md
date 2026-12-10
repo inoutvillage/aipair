@@ -24,6 +24,16 @@ tasks left, Codex declares `[AIPAIR_HUMAN_REQUIRED]`, a question is too large to
 task makes no progress across rounds) instead of guessing or spinning.
 
 ### Added
+- **Reply-language note on everything sent to Claude** — the relay now appends one sentence to every text it
+  sends to Claude (review handbacks, the pass / human-decision notices, gate handbacks, endless and autopilot
+  requests, plan feedback and approval comments, question answers, and a `--poke-claude` override): write
+  everything in Japanese, including the short lines between tool calls; don't follow Codex's English; code,
+  commands, identifiers, paths and quotes stay as they are; a first-line signal stays alone on its line. Turns
+  started by the relay were more often in English than turns a person typed (real logs over 30 days: closing
+  replies 13% vs 5%, lines between tool calls 52–69% vs 35%). Texts to Codex get no note. Dialog texts are cut
+  on the body side so the note survives the 4000-character paste cap; a plain plan approval sends no text, so
+  it carries none. `--no-reply-lang` / `AIPAIR_NO_REPLY_LANG=1` turns it off (forwarded by `aipair loop` and
+  `aipair-relay-here` like the other relay env).
 - **Start choices: resume the latest conversation, Remote Control** — when `aipair` / `aipair loop` builds a
   new pair on a terminal, it asks whether Claude and Codex each start a new conversation or resume the
   latest one for the directory (the newest by last update; non-interactive `claude -p` / `codex exec`

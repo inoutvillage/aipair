@@ -1214,7 +1214,8 @@ class VersionGuardWiring(unittest.TestCase):
     """Source-structure check (like SchemaGuardOrdering — the loop is one monolithic run()): every Claude
     dialog operation is gated by allowed(...) with an exit-5 stop, the detection sites re-check the running
     version, and the delivery-back never skips detection because a flag is OFF (incl. OFF from startup)."""
-    OPS = ('send_plan_feedback(panes["claude"]', 'send_question_answer(panes["claude"]',
+    # ダイアログへの本文の送信は、run() の Claude 宛ての送り口（返答の言語の指示を足す）を通る（ClaudeReplyNote）
+    OPS = ('plan_feedback_to_claude(', 'question_answer_to_claude(',
            'press(panes["claude"], dialog["yes"])')
     STATE_HDR = ("if state ==", "elif state ==", "else:  # codex")
 
@@ -1249,7 +1250,7 @@ class VersionGuardWiring(unittest.TestCase):
         self.assertNotIn("None if a.no_plan_review else detect_plan_dialog", src)
         self.assertNotIn("None if a.no_question_relay else detect_question_dialog", src)
         k = next(i for i, l in enumerate(lines) if "decide_delivery_back(" in l)
-        first = next(i for i, l in enumerate(lines) if i > k and 'poke(panes["claude"]' in l)
+        first = next(i for i, l in enumerate(lines) if i > k and 'poke_claude_pane(' in l)
         branch = max(i for i in range(k, first)
                      if lines[i].strip().startswith(("if back", "elif back", "else:")))
         self.assertIn('back == "poke"', lines[branch], "the Claude poke lives only in the no-dialog branch")
@@ -2439,7 +2440,7 @@ class PlanApproval(unittest.TestCase):
         # relay は「決定した payload」を approve=True で配達する（text を再計算して送らない）
         with open(os.path.join(BIN, "aipairlib", "state_machine.py"), encoding="utf-8") as fh:
             src = fh.read()
-        self.assertIn('send_plan_feedback(panes["claude"], dialog, decision.payload, approve=True', src)
+        self.assertIn('plan_feedback_to_claude(dialog, decision.payload, approve=True', src)
         self.assertNotIn('dialog, text, approve=True', src, "must not deliver the whole-turn joined text")
 
     def test_decide_plan_action_covers_every_branch(self):
@@ -4359,7 +4360,7 @@ class AutopilotMode(unittest.TestCase):
     # --- the real run() ---------------------------------------------------------------- #
     def _run(self, texts_for, *, claude_done=100.0, plan=None, qdlg=None, questions=(), fps=None,
              autopilot=True, stall_rounds=3, max_rounds=None, plan_rounds=5, question_rounds=5,
-             stop_when=None):
+             stop_when=None, claude_note=""):
         sm = relay.state_machine
         a = types.SimpleNamespace(start_side="claude", settle=0, poll=0, max_rounds=max_rounds, endless=False,
                                   stop_side="codex", no_plan_review=plan is None, no_question_relay=qdlg is None,
@@ -4398,7 +4399,7 @@ class AutopilotMode(unittest.TestCase):
             vg=types.SimpleNamespace(dialog_ok=lambda: True), bw=60,
             poke_codex="PC", poke_codex_next="PCN", poke_claude="PCL", poke_claude_pass="PCP",
             poke_claude_next="PCX", stop_phrases=[self.OK], next_ask_phrases=["[AIPAIR_NEXT]"],
-            all_done_phrases=["[AIPAIR_ALL_DONE]"], human_required_phrases=[self.HR])
+            all_done_phrases=["[AIPAIR_ALL_DONE]"], human_required_phrases=[self.HR], claude_note=claude_note)
         fp = iter(fps or [])
         code = None
         with mock.patch.object(sm, "set_pane_title"), \
@@ -4579,6 +4580,117 @@ class ClaudeInputDelivery(unittest.TestCase):
         self.append([1], "x", None, self.q({"not": "a string"}),
                     {"type": "user", "origin": "peer", "message": {"content": [{"type": "text"}]}})
         self.assertFalse(self.watch.claude_input(None))
+
+class ClaudeReplyNote(unittest.TestCase):
+    """2026-12-11（メンテナーの決定）: relay から始まった Claude のターンが英語になりやすい（直近 30 日の実ログで締めの返答
+    13% 対 人が打ったターン 5%）ので、Claude へ送る全文面の末尾に《返答は日本語で》の一文を足す。Codex 宛てには足さない。
+    足すのは run() の Claude 宛ての送り口 3 つ（poke / プランの修正依頼 / 質問への回答）だけで、Claude への送信はすべて
+    そこを通す。--no-reply-lang / AIPAIR_NO_REPLY_LANG=1 で外せる。実 run() は AutopilotMode の台本で駆動する。"""
+    HR, OK, PLAN, QD, _Stop = AutopilotMode.HR, AutopilotMode.OK, AutopilotMode.PLAN, AutopilotMode.QD, AutopilotMode._Stop
+    _run = AutopilotMode._run
+    NOTE = "【返答の言語】NOTE"
+    rp = relay.review_protocol
+
+    def _with(self, text):
+        return text + "\n\n" + self.NOTE
+
+    # --- 文面と付け方（純関数）----------------------------------------------------------- #
+    def test_the_note_says_japanese_including_narration_and_keeps_code_and_signal_lines(self):
+        n = self.rp.REPLY_LANG_NOTE
+        for must in ("日本語", "ツール呼び出しの合間", "`peer`", "英語でも", "原文のまま", "合図だけ"):
+            self.assertIn(must, n)
+        self.assertNotIn("[AIPAIR_", n, "no control sentinel is handed to Claude to echo")
+        self.assertNotIn("\n", n)
+
+    def test_with_claude_note_appends_after_a_blank_line_and_an_empty_note_changes_nothing(self):
+        w = self.rp.with_claude_note
+        self.assertEqual(w("本文", ""), "本文")
+        self.assertEqual(w("本文", None), "本文")
+        self.assertEqual(w("本文\n\n", "N"), "本文\n\nN", "trailing blank lines are not stacked")
+        self.assertEqual(w("本文", "N"), "本文\n\nN")
+
+    def test_a_long_dialog_body_is_cut_so_the_note_survives_the_paste_limit(self):
+        w, lim = self.rp.with_claude_note, relay.dialoglib.DIALOG_PASTE_LIMIT
+        out = w("x" * (lim + 500), self.NOTE, lim)
+        self.assertLessEqual(len(out), lim)
+        self.assertTrue(out.endswith("\n\n" + self.NOTE), "the dialog sender's own text[:limit] keeps the note")
+        self.assertEqual(out[:lim][-len(self.NOTE):], self.NOTE)
+        self.assertEqual(w("短い", self.NOTE, lim), self._with("短い"), "a short body is not cut")
+
+    # --- 配線（ソース構造）-------------------------------------------------------------- #
+    def test_every_claude_send_goes_through_the_three_senders(self):
+        with open(os.path.join(BIN, "aipairlib", "state_machine.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        for raw in ('poke(panes["claude"]', "send_plan_feedback(", "send_question_answer("):
+            self.assertEqual(src.count(raw), 1, f"{raw} is called only inside its Claude sender (no direct send)")
+        loop = src[src.index("        while True:"):]
+        self.assertNotIn('panes["claude"], with_claude_note', loop)
+        senders = src[src.index("def poke_claude_pane("):src.index("# P1-2: 質問リレーで")]
+        self.assertEqual(senders.count("with_claude_note(text, claude_note"), 3)
+        self.assertEqual(senders.count("DIALOG_PASTE_LIMIT"), 2, "both dialog senders keep the note under the cap")
+        self.assertNotIn('poke(panes["codex"], with_claude_note', src, "Codex gets no note")
+
+    def test_main_passes_the_note_unless_switched_off(self):
+        with open(os.path.join(BIN, "aipairlib", "relay.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn('claude_note = "" if getattr(a, "no_reply_lang", False) else REPLY_LANG_NOTE', src)
+        self.assertIn("claude_note=claude_note,", src)
+
+    def test_cli_flag_and_env(self):
+        with mock.patch.dict(os.environ):
+            for k in [k for k in os.environ if k.startswith("AIPAIR_")]:
+                del os.environ[k]
+            self.assertFalse(relay.cli.build_parser("x").parse_args([]).no_reply_lang, "on by default")
+            self.assertTrue(relay.cli.build_parser("x").parse_args(["--no-reply-lang"]).no_reply_lang)
+            for v, off in (("1", True), ("true", True), ("0", False), ("off", False), ("", False)):
+                os.environ["AIPAIR_NO_REPLY_LANG"] = v
+                self.assertEqual(relay.cli.build_parser("x").parse_args([]).no_reply_lang, off, v)
+
+    # --- 実 run()（台本で駆動）---------------------------------------------------------- #
+    def test_review_round_and_the_pass_notice_carry_the_note_and_codex_pokes_do_not(self):
+        turns = iter([["実装しました"], ["X を直して"], ["直しました"], [self.OK]])
+        code, rec = self._run(lambda who, r: next(turns), autopilot=False, max_rounds=20, claude_note=self.NOTE)
+        self.assertEqual(code, 0)
+        self.assertEqual(rec["pokes"], [("%2", "PC"), ("%1", self._with("PCL")), ("%2", "PC"),
+                                        ("%1", self._with(self.rp.REVIEW_OK_POKE_CLAUDE))])
+
+    def test_the_human_required_notice_carries_the_note(self):
+        turns = iter([["実装しました"], [self.HR + "\n- A と B のどちらにするか"]])
+        code, rec = self._run(lambda who, r: next(turns), autopilot=False, max_rounds=20, claude_note=self.NOTE)
+        self.assertEqual(code, 8)
+        self.assertEqual(rec["pokes"][-1], ("%1", self._with(self.rp.REVIEW_HR_POKE_CLAUDE)))
+
+    def test_plan_feedback_and_the_approval_comment_carry_the_note(self):
+        code, rec = self._run(lambda who, r: ["ここを直して"], claude_done=None, plan=self.PLAN, plan_rounds=1,
+                              stop_when=lambda r: any(ap for ap, _ in r["plan"]), claude_note=self.NOTE)
+        self.assertEqual([ap for ap, _ in rec["plan"]], [False, False, True])
+        for _ap, text in rec["plan"]:
+            self.assertTrue(text.endswith("\n\n" + self.NOTE), text)
+            self.assertIn("ここを直して", text)
+        self.assertFalse(any(self.NOTE in t for _p, t in rec["pokes"]), "the plan-review requests to Codex have none")
+
+    def test_a_long_codex_plan_review_keeps_the_note_under_the_paste_limit(self):
+        code, rec = self._run(lambda who, r: ["直す点: " + "あ" * 5000], claude_done=None, plan=self.PLAN,
+                              stop_when=lambda r: bool(r["plan"]), claude_note=self.NOTE)
+        text = rec["plan"][0][1]
+        self.assertLessEqual(len(text), relay.dialoglib.DIALOG_PASTE_LIMIT)
+        self.assertTrue(text.endswith("\n\n" + self.NOTE))
+
+    def test_question_answers_and_the_relays_own_safe_answer_carry_the_note(self):
+        from aipairlib import autopilot_flow as apf
+        code, rec = self._run(lambda who, r: ["1問目: A\n2問目: B"], claude_done=None, qdlg=self.QD,
+                              questions=["Q1", "Q2"], question_rounds=1,
+                              stop_when=lambda r: len(r["answers"]) >= 3, claude_note=self.NOTE)
+        for text in rec["answers"]:
+            self.assertTrue(text.endswith("\n\n" + self.NOTE), text)
+        self.assertEqual(rec["answers"][2], self._with(apf.FORCE_QUESTION_ANSWER))
+        self.assertFalse(any(self.NOTE in t for _p, t in rec["pokes"]), "the question requests to Codex have none")
+
+    def test_without_a_note_every_text_is_sent_unchanged(self):
+        turns = iter([["実装しました"], ["X を直して"], ["直しました"], [self.OK]])
+        code, rec = self._run(lambda who, r: next(turns), autopilot=False, max_rounds=20)
+        self.assertEqual(rec["pokes"], [("%2", "PC"), ("%1", "PCL"), ("%2", "PC"),
+                                        ("%1", self.rp.REVIEW_OK_POKE_CLAUDE)])
 
 
 if __name__ == "__main__":

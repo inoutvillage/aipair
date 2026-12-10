@@ -282,6 +282,16 @@ peer-log codex --full      # セッション全体
    `--stall-rounds`（既定 3）往復続けて変わらなければ exit 8（進捗なし）**で止まる（git 管理外の dir では働かない。`0` で無効）。
    以前は「ユーザー判断待ち・修正なし」↔「未修正」が合格も停止もできず、上限往復まで空回りしていた
 
+**Claude への返答の言語の指示**: relay が Claude に送る文面の末尾には、「あなたが書く文は、ツール呼び出しの合間の一言も含めて
+すべて日本語で。Codex の発言が英語でもつられない。コード・コマンド・識別子・ファイルパス・引用は原文のままでよい。1 行目の合図は
+その行に合図だけを書く」という一文が付きます。対象は Claude 宛ての全文面です（レビュー指摘・合格や人間の判断待ちの知らせ・
+停止ゲートの差し戻し・連続モードと完全自走モードの依頼・プランの修正依頼と付帯コメント・質問への回答・`--poke-claude` で
+差し替えた文面）。Codex 宛ての文面には付けません。ダイアログ経由（プランの修正依頼・質問への回答）は貼り付けの上限
+4000 字を超える時、本文の側を切って一文を残します。プランを本文なしでそのまま承認する時は送る文面が無いので付きません。
+付けないようにするには `--no-reply-lang` か `AIPAIR_NO_REPLY_LANG=1`（下の表）。
+relay から始まった Claude のターンは、`peer` で読む Codex の英語につられて、人が打ったターンより英語になりやすかったため
+（実ログで締めの返答の英語率 13% 対 5%、ツール呼び出しの合間の一言 52〜69% 対 35%）。
+
 ### 日本語の既定値と変更方法
 
 停止・状態遷移の合図は自然言語から分離した専用 **sentinel**（`[AIPAIR_REVIEW_OK]` / `[AIPAIR_NEXT]` / `[AIPAIR_ALL_DONE]` / `[AIPAIR_HUMAN_REQUIRED]` / `[AIPAIR_PLAN_APPROVED]`）で、**最終回答の先頭行に単独で置かれた時だけ**成立する。変えるには env（または relay のフラグ）で上書きする（**優先順位: CLI フラグ > 環境変数 > 既定値**）:
@@ -311,6 +321,7 @@ peer-log codex --full      # セッション全体
 | `AIPAIR_NO_VERSION_GATE` | （未設定＝off） | `1` で起動時の版チェック自体をしない |
 | `AIPAIR_ALLOW_UNTESTED_SCHEMA` | （未設定＝off） | `1` で、**ログ JSONL の schema がコア relay の依存キーと食い違って**も継続（fail-open・ダイアログ自動操作は OFF）。**既定は不一致なら fail-closed で停止（exit 7）**＋警告。→「schema ゲート」 |
 | `AIPAIR_NO_SCHEMA_PROBE` | （未設定＝off） | `1` で起動時・実行時の **JSONL schema feature-probe** をしない |
+| `AIPAIR_NO_REPLY_LANG` | （未設定＝付ける） | `1` で、Claude へ送る文面の末尾に**返答の言語（日本語）の指示**を付けない（→ 上の「Claude への返答の言語の指示」）。`--no-reply-lang` と同じ |
 
 `AIPAIR_*_FLAGS` 以外の値は**そのまま 1 引数**として relay に渡る（`'`・空白・`$`・`;` を含んでも壊れない。launcher がシングルクォートで包む）。
 不正値（`AIPAIR_MAX_ROUNDS=abc` / `0` / 負数、`AIPAIR_STOP_SIDE=typo`・`AIPAIR_START_SIDE=typo`）は**既定へ落とさず exit 2** で即エラー。
