@@ -1,7 +1,7 @@
 """aipair question_flow — 質問リレー回答の判定核＋ハンドラ（P2-1 named module / P2-5 分離）。
 
 Claude が AskUserQuestion の選択ダイアログで停止したとき、relay は Codex に回答させ、その本文を
-『Chat about this』経由で Claude へ配達する。plan_flow と対称に、判定（回答本文をどう扱うか）と
+ダイアログを断って（『Chat about this』か、それが無い版では Esc）Claude へ配達する。plan_flow と対称に、判定（回答本文をどう扱うか）と
 「run() が適用すべき結果（outcome）」を副作用（send_question_answer / print / code / break —
 state_machine.StateMachine 側）から切り離した純粋関数にする。
 
@@ -32,7 +32,7 @@ def decide_question_action(texts, qdlg, human_required_phrases=()):
       no_text        回答本文を取得できず（ダイアログ検知からやり直し）
       human_required 人間判断が必要（承認/権限/課金/不可逆等）→ Claude へ送らず exit 8 で停止（P1-2）
       no_dialog      質問ダイアログが消えた（人間が操作した？ 通常待機へ）
-      deliver        回答（payload=本文）を『Chat about this』経由で配達
+      deliver        回答（payload=本文）をダイアログを断って配達（send_question_answer）
 
     P1-2（メンテナーの決定 2026-08-24）: Codex が最終回答の先頭行に `[AIPAIR_HUMAN_REQUIRED]` を単独で出したら、
     その質問は AI が代理判断すべきでない（承認・権限・意思決定・秘密・課金・不可逆・本番操作）。
@@ -113,4 +113,4 @@ def handle_question_answer(texts, qdlg, human_required_phrases, qs_blocks, round
                                "◆ 質問ダイアログが見当たりません（人間が操作した？）。通常の待機に戻ります。",
                                None, None)
     return QuestionOutcome("deliver", "ok",
-                           "◆ Codex が回答 → 「Chat about this」経由で配達", None, decision.payload)
+                           "◆ Codex が回答 → ダイアログを断って配達", None, decision.payload)

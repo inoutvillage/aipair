@@ -29,9 +29,7 @@ def dialog_on_screen(pane):
         cap = capture_pane(pane)
     except subprocess.CalledProcessError:
         return False
-    lines = [l for l in cap.splitlines() if l.strip()]
-    return bool(lines) and (PLAN_QUESTION in cap
-                            or lines[-1].lstrip().startswith(QUESTION_FOOTER))
+    return PLAN_QUESTION in cap or _footer_index(cap.splitlines()) is not None
 
 
 # --- plan-approval dialog handling ------------------------------------------ #
@@ -119,29 +117,68 @@ def send_plan_feedback(pane, dialog, text, approve, watch=None):
 
 
 # --- AskUserQuestion dialog handling ----------------------------------------- #
+# 画面の形は claude の版で変わる（どちらも実画面で確かめた）:
+#   〜2.1.336: 見出し「☐ 好きな色」/ 選択肢 … 「3. Type something.」/ 罫線 /「4. Chat about this」/
+#             最下行のフッター「Enter to select · ↑/↓ to navigate · Esc to cancel」。複数問のタブバーは
+#             「← ☐ 好きな色  ☐ 好きな季節  ✔ Submit →」。
+#   2.1.341〜: 見出し「Ask · 好きな色」/ 選択肢 … 「3. Type something else」/ フッター
+#             「↑/↓ to navigate · enter to select · esc to cancel」（複数問は「←/→ to switch」が入る）。
+#             「Chat about this」は無い。フッターの下に入力欄の上の罫線（右端にセッション名）が 1 行残る。
+#             複数問のタブバーは「Ask  好きな色   好きな季節   Submit」で ☐/☒ が無く、今のタブは反転表示だけ。
+# 「Type something」の自由入力の肢は両方の版にあり、許可のダイアログには無いので、質問ダイアログの目印に使う。
 QUESTION_CHAT_LABEL = "chat about this"
-
-
-QUESTION_FOOTER = "Enter to select"   # ダイアログ表示中のみ画面最下行に出るフッター
+QUESTION_TYPE_LABEL = "type something"
+QUESTION_FOOTER = "Enter to select"   # 〜2.1.336 のフッターの書き出し（relay が名前を再公開している）
+# 「Chat about this」が無い版で質問を断るキー。Esc でダイアログは「Declined to answer Claude's questions」として
+# 閉じ、ログにはツールの拒否と「[Request interrupted by user for tool use]」が残って入力欄に戻る（2.1.345 で実測）。
+# 回答はその後のユーザーメッセージとして送る＝「Chat about this」の時と同じ流れ。
+QUESTION_DECLINE_KEY = "Escape"
+QUESTION_DECLINE_WAIT = 5.0   # Esc の後、ダイアログが閉じるのを待つ上限（秒）
 
 
 _OPT_RE = re.compile(r"\s*(?:❯\s*)?(?:[☐☒✔]\s*)?(\d+)\.\s+(.+?)\s*$")
 
 
 _SEP_RE = re.compile(r"^\s*─{4,}\s*$")
+_BORDER_RE = re.compile(r"^\s*─{4,}")   # 罫線（右端にセッション名などの文字が入ることがある）
+
+
+def _footer_index(lines):
+    """質問ダイアログのフッター行の位置（lines の添字）。末尾の空行と罫線を飛ばした最後の行がフッターの時だけ
+    返し、それ以外は None。フッターはダイアログが出ている間だけ画面の底にあり、ふだんの画面は入力欄や状態の
+    行で終わるので、会話に貼られたダイアログ風の文字では反応しない。"""
+    i = len(lines) - 1
+    while i >= 0 and (not lines[i].strip() or _BORDER_RE.match(lines[i])):
+        i -= 1
+    if i < 0:
+        return None
+    low = lines[i].strip().lower()
+    if low.startswith(QUESTION_FOOTER.lower()) or ("enter to select" in low and "esc to cancel" in low):
+        return i
+    return None
+
+
+def _question_options(lines, upto):
+    """lines[:upto] の番号付きの行を (添字, 番号, 種類) で返す。種類は chat / type / option。"""
+    out = []
+    for i in range(upto):
+        m = _OPT_RE.match(lines[i])
+        if not m:
+            continue
+        low = m.group(2).lower()
+        kind = "chat" if QUESTION_CHAT_LABEL in low else "type" if QUESTION_TYPE_LABEL in low else "option"
+        out.append((i, m.group(1), kind))
+    return out
 
 
 def detect_question_dialog(pane):
     """Parse Claude's AskUserQuestion (選択式質問) dialog from the pane, if shown.
 
-    Signature: numbered option lines + a numbered "Chat about this" action
-    (label is version-stable; the number varies with the current question's
-    option count, so it is read from the screen) + the dialog footer
-    ("Enter to select …") as the LAST non-empty line. The footer sits at the
-    pane bottom only while the dialog is live — idle screens end with the
-    composer/status bars — which kills false positives from dialog-looking
-    text in the transcript (e.g. a pasted screen dump).
-    Returns {"chat": "<number>"} or None.
+    目印: 画面の底のフッター（_footer_index）＋ 番号付きの選択肢が 1 つ以上 ＋ 回答の送り口。送り口は版で違う:
+      - 「Chat about this」の肢がある版（〜2.1.336）→ {"chat": "<その番号>"}（番号は選択肢の数で動くので画面から読む）
+      - 無い版（2.1.341〜）は「Type something」の肢で質問ダイアログと見分け → {"chat": None, "decline": "Escape"}
+        （send_question_answer が Esc で断ってから回答を送る）
+    プランのダイアログが出ている時は None。Returns dict or None.
     """
     try:
         out = capture_pane(pane)
@@ -149,47 +186,77 @@ def detect_question_dialog(pane):
         return None
     if PLAN_QUESTION in out:
         return None
-    lines = [l for l in out.splitlines() if l.strip()]
-    if not lines or not lines[-1].lstrip().startswith(QUESTION_FOOTER):
+    lines = out.splitlines()
+    fi = _footer_index(lines)
+    if fi is None:
         return None
-    chat = None
-    opts = 0
-    for line in lines:
-        m = _OPT_RE.match(line)
-        if not m:
+    opts = _question_options(lines, fi)
+    chat = next((num for _i, num, kind in opts if kind == "chat"), None)
+    has_type = any(kind == "type" for _i, _n, kind in opts)
+    has_opt = any(kind == "option" for _i, _n, kind in opts)
+    if chat and has_opt:
+        return {"chat": chat}
+    if has_type and has_opt:
+        return {"chat": None, "decline": QUESTION_DECLINE_KEY}
+    return None
+
+
+# タブバーの始まりの行。単問の見出し「Ask · 好きな色」はバーではない（「Ask」の後が空白 2 つ以上の時だけ）
+_TAB_BAR_START_RE = re.compile(r"\s*(?:←|Ask\s{2,}\S)")
+
+
+def _tab_bar(lines, upto):
+    """複数問のタブバーの行の範囲 (始まり, 終わり) を lines[:upto]（最初の選択肢より上）から探す。無ければ None。
+    バーは「Submit」で終わる行まで（〜2.1.336 は「✔ Submit →」）。幅の狭い画面では 2 行以上に折り返すので
+    （実画面: 幅 60 で「Ask  見出し1   見出し2   見出し3」/「 見出し4   Submit」）、始まりの行（「Ask」か「←」で
+    始まる。_TAB_BAR_START_RE）を少し上までさかのぼって探す。"""
+    for j in range(upto - 1, -1, -1):
+        s = lines[j].strip()
+        if not s.rstrip("→ ").endswith("Submit") or _OPT_RE.match(lines[j]):
             continue
-        if QUESTION_CHAT_LABEL in m.group(2).lower():
-            chat = m.group(1)
-        else:
-            opts += 1
-    return {"chat": chat} if (chat and opts) else None
+        for i in range(j, max(j - 4, -1), -1):
+            if _TAB_BAR_START_RE.match(lines[i]):
+                return i, j
+        return (j, j) if any(ch in s for ch in "☐☒✔") else None
+    return None
+
+
+def _tab_total(out):
+    """複数問のタブバーから総問数を読む（単問・読めない時は 1）。"""
+    lines = out.splitlines()
+    fi = _footer_index(lines)
+    opts = _question_options(lines, len(lines) if fi is None else fi)
+    span = _tab_bar(lines, opts[0][0]) if opts else None
+    if span is None:
+        return 1
+    bar = "   ".join(l.strip() for l in lines[span[0]:span[1] + 1])   # 折り返しの継ぎ目も見出しの区切りにする
+    if any(ch in bar for ch in "☐☒"):
+        return bar.count("☐") + bar.count("☒")
+    return max(len(re.split(r"\s{2,}", bar)[1:-1]), 1)        # 「Ask  見出し1   見出し2   Submit」
 
 
 def _question_block(out):
-    """キャプチャ画面から現在表示中の質問ブロック（質問文＋選択肢）を1行テキストで抽出。"""
+    """キャプチャ画面から現在表示中の質問ブロック（質問文＋選択肢）を1行テキストで抽出。
+    質問のタブでない画面（複数問の最後の「Submit answers / Cancel」の確認画面など）は None。"""
     lines = out.splitlines()
-    nonempty = [i for i, l in enumerate(lines) if l.strip()]
-    if not nonempty or not lines[nonempty[-1]].lstrip().startswith(QUESTION_FOOTER):
+    footer_i = _footer_index(lines)
+    if footer_i is None:
         return None
-    footer_i = nonempty[-1]
-    opt_is = [i for i in range(footer_i) if _OPT_RE.match(lines[i])]
-    if not opt_is:
+    opts = _question_options(lines, footer_i)
+    if not any(kind in ("chat", "type") for _i, _n, kind in opts):
         return None
-    chat_i = next((i for i in opt_is
-                   if QUESTION_CHAT_LABEL in _OPT_RE.match(lines[i]).group(2).lower()),
-                  footer_i)
-    # タブバー（"← ☐ … ✔ Submit →"）の直後から。単問でバーが無ければ質問文の直前の罫線から
-    bar_i = next((i for i in range(min(opt_is[0], chat_i) - 1, -1, -1)
-                  if "Submit" in lines[i] and any(ch in lines[i] for ch in "☐☒✔")
-                  and not _OPT_RE.match(lines[i])), None)
-    if bar_i is not None:
-        start = bar_i + 1
+    opt_is = [i for i, _n, _k in opts]
+    chat_i = next((i for i, _n, kind in opts if kind == "chat"), footer_i)
+    # タブバーの直後から。単問でバーが無ければ質問文の直前の罫線から
+    span = _tab_bar(lines, min(opt_is[0], chat_i))
+    if span is not None:
+        start = span[1] + 1
     else:
         seps = [i for i in range(opt_is[0]) if _SEP_RE.match(lines[i])]
         start = (seps[-1] + 1) if seps else max(0, opt_is[0] - 4)
     block = [l for l in lines[start:chat_i]
              if l.strip() and not _SEP_RE.match(l)
-             and "type something" not in l.lower() and l.strip() != "Submit"]
+             and QUESTION_TYPE_LABEL not in l.lower() and l.strip() != "Submit"]
     text = " ".join(" ".join(l.split()) for l in block).strip()
     return text or None
 
@@ -199,7 +266,7 @@ def scrape_questions(pane):
 
     未回答の AskUserQuestion tool_use はセッション jsonl に書かれない（回答後に
     初めて追記される — 2026-07-23 実測）ため、全質問の完全ソースは画面のみ。
-    画面には現在の1問しか出ないが、タブバーの ☐/☒ 数が総問数を示し、→ は選択を
+    画面には現在の1問しか出ないが、タブバーが総問数を示し（_tab_total）、→ は選択を
     確定しない非破壊キーなので、1問ずつ送って読む。単問（タブバー無し）は移動なし。"""
     blocks = []
     stagnant = 0
@@ -212,10 +279,7 @@ def scrape_questions(pane):
         if block and block not in blocks:
             blocks.append(block)
             stagnant = 0
-            bar = next((l for l in out.splitlines()
-                        if "Submit" in l and any(ch in l for ch in "☐☒")), "")
-            total = (bar.count("☐") + bar.count("☒")) or 1
-            if len(blocks) >= total:
+            if len(blocks) >= _tab_total(out):
                 break
             # 新しいタブを読めた時だけ → を押す。stale 画面で重ね押しすると
             # タブを飛ばして質問を取りこぼすため、切替待ちは押さずに再読する
@@ -230,13 +294,33 @@ def scrape_questions(pane):
 
 
 def send_question_answer(pane, qdlg, text, watch=None):
-    """質問ダイアログ →「Chat about this」→ 回答本文をペースト → Enter。
+    """質問ダイアログを断って入力欄に戻し → 回答本文をペースト → Enter。
 
-    実測（2026-07-23）: chat 押下でダイアログは即座に「User declined to answer
-    questions」として解決しコンポーザへ戻る。回答は後追いのユーザーメッセージとして
-    ペースト送信する（Claude の decline 反応ターン中でもキューされて確実に届き、
-    Claude は回答を読んで続行する）。操作列は send_plan_feedback と同型。"""
-    deliverylib.press(pane, qdlg["chat"])
+    断り方は detect_question_dialog が読んだ版ごとの送り口:
+      - 「Chat about this」の番号を押す（〜2.1.336。実測 2026-07-23: ダイアログは即座に「User declined to
+        answer questions」として解決しコンポーザへ戻る）
+      - Esc を押す（2.1.341〜。「Declined to answer Claude's questions」で閉じてコンポーザへ戻る）。
+        Esc は、ダイアログが消えた後の動いている Claude に届くと、その作業を止めてしまう。人がダイアログに
+        答えた等で消えていないかを押す直前に画面で確かめ直し、消えていれば何も押さずに False を返す。
+        押した後は、ダイアログが閉じたのを確かめてからペーストする（閉じなければ False）。人が自由入力の欄に
+        打ちかけている間はフッターが「enter to submit」に変わり、ダイアログとして検出されないので Esc は押さない。
+    回答は後追いのユーザーメッセージとしてペースト送信する（Claude は回答を読んで続行する）。
+    操作列は send_plan_feedback と同型。"""
+    if qdlg.get("chat"):
+        deliverylib.press(pane, qdlg["chat"])
+    else:
+        if not detect_question_dialog(pane):
+            dim("質問ダイアログが画面から消えている（人が答えた等）→ 動いている Claude を止めないよう、"
+                "Esc も回答も送らずに中止")
+            return False
+        deliverylib.press(pane, qdlg.get("decline") or QUESTION_DECLINE_KEY)
+        # 閉じないまま（未知の状態）ペーストすると、回答の数字が選択肢として打たれる → 閉じたのを確かめてから送る
+        deadline = time.time() + QUESTION_DECLINE_WAIT
+        while detect_question_dialog(pane):
+            if time.time() > deadline:
+                dim("Esc を押しても質問ダイアログが閉じない → 回答はペーストせずに中止")
+                return False
+            time.sleep(0.3)
     time.sleep(0.8)
     # chat 押下で decline の tool_result が先に書かれる（実測）ため、チェックポイントを
     # ここで置き直し、以降の「本文の入力行」（user 文字列 or queue-operation）だけを

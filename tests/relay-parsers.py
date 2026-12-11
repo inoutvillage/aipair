@@ -671,6 +671,298 @@ class QuestionDialog(unittest.TestCase):
         self.assertIn("Pick a database", text)
 
 
+
+# 実画面（専用の tmux で動かした claude の画面を、ダイアログの部分だけ切り出した。セッション名は置き換え）。
+# 〜2.1.336 は「Chat about this」で回答し、2.1.341 以降はそれが無く Esc で断ってから回答する（dialoglib の説明）。
+# 2.1.341 以降はフッターの下に入力欄の上の罫線（右端にセッション名）が 1 行残る。複数問のタブバーに ☐/☒ は無い。
+QUESTION_SINGLE_2_1_336 = """\
+❯ AskUserQuestion ツールを1回だけ使って、好きな色を「赤」「青」の2択で私に質問して。それ以外は何もしないで。
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ 好きな色
+
+好きな色はどちらですか？
+
+❯ 1. 赤
+     赤が好き
+  2. 青
+     青が好き
+  3. Type something.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+"""
+
+QUESTION_SINGLE_2_1_341 = """\
+❯ AskUserQuestion ツールを1回だけ使って、好きな色を「赤」「青」の2択で私に質問して。それ以外は何もしないで。
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · 好きな色
+
+  好きな色はどちらですか？
+  ❯ 1. 赤
+       赤が好き
+    2. 青
+       青が好き
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── セッション名 ─
+"""
+
+QUESTION_MULTI_TAB1_2_1_345 = """\
+❯ AskUserQuestion ツールを1回だけ使って、2問まとめて質問して: 好きな色（赤/青）と好きな季節（夏/冬）。それ以外は何もしないで。
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  好きな色   好きな季節   Submit
+
+  好きな色はどちらですか？
+  ❯ 1. 赤
+       赤が好き
+    2. 青
+       青が好き
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── セッション名 ─
+"""
+
+QUESTION_MULTI_TAB2_2_1_345 = """\
+❯ AskUserQuestion ツールを1回だけ使って、2問まとめて質問して: 好きな色（赤/青）と好きな季節（夏/冬）。それ以外は何もしないで。
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  好きな色   好きな季節   Submit
+
+  好きな季節はどちらですか？
+  ❯ 1. 夏
+       夏が好き
+    2. 冬
+       冬が好き
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── セッション名 ─
+"""
+
+QUESTION_MULTI_SUBMIT_2_1_345 = """\
+❯ AskUserQuestion ツールを1回だけ使って、2問まとめて質問して: 好きな色（赤/青）と好きな季節（夏/冬）。それ以外は何もしないで。
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  好きな色   好きな季節   Submit
+
+  好きな色:    Not answered
+  好きな季節:  Not answered
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── セッション名 ─
+"""
+
+# 幅 60 の画面（実画面・2.1.345）: 4 問のタブバーが 2 行に折り返し、フッターは頭の「↑/↓ to navigate」が落ちる。
+QUESTION_NARROW_TAB1_2_1_345 = """\
+❯ AskUserQuestion
+  ツールを1回だけ使って、4問まとめて質問して。各問の header
+  はちょうど12文字の英語にすること（例: FavoriteColr,
+  FavoriteSeas, FavoriteFood,
+  FavoriteSprt）。各問は2択。それ以外は何もしないで。
+
+────────────────────────────────────────────────────────────
+  Ask  FavoriteColr   FavoriteSeas   FavoriteFood
+   FavoriteSprt   Submit
+
+  好きな色はどちらですか？
+  ❯ 1. 赤
+       赤が好き
+    2. 青
+       青が好き
+    3. Type something else
+
+  ←/→ to switch · enter to select · esc to cancel
+───────────────────────────────────── セッション名 ─
+"""
+
+QUESTION_NARROW_TAB2_2_1_345 = """\
+❯ AskUserQuestion
+  ツールを1回だけ使って、4問まとめて質問して。各問の header
+  はちょうど12文字の英語にすること（例: FavoriteColr,
+  FavoriteSeas, FavoriteFood,
+  FavoriteSprt）。各問は2択。それ以外は何もしないで。
+
+────────────────────────────────────────────────────────────
+  Ask  FavoriteColr   FavoriteSeas   FavoriteFood
+   FavoriteSprt   Submit
+
+  好きな季節はどちらですか？
+  ❯ 1. 夏
+       夏が好き
+    2. 冬
+       冬が好き
+    3. Type something else
+
+  ←/→ to switch · enter to select · esc to cancel
+───────────────────────────────────── セッション名 ─
+"""
+
+# Esc で断った直後の入力欄の画面（ダイアログは消え、フッターも無い）。状態の行は一般的なものに置き換えた。
+QUESTION_DECLINED_IDLE_2_1_345 = """\
+❯ AskUserQuestion ツールを1回だけ使って、好きな色を「赤」「青」の2択で私に質問して。それ以外は何もしないで。
+
+● Declined to answer Claude's questions:
+  ⎿  · 好きな色はどちらですか？ (赤 / 青)
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── セッション名 ─
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+"""
+
+
+class QuestionDialogNewUI(unittest.TestCase):
+    """claude 2.1.341 以降の質問ダイアログ（実画面）。「Chat about this」が無く、フッターの下に罫線が 1 行残り、
+    複数問のタブバーに ☐/☒ が無い。検出・質問の抜き出し・問数・Enter 再打鍵のガード・Esc で断る送信を固定する。
+    〜2.1.336 の実画面は今までどおり「Chat about this」の番号で答える（両方の版で動く）。"""
+    dg = relay.dialoglib
+
+    def detect(self, screen):
+        with mock.patch.object(self.dg, "capture_pane", return_value=screen):
+            return self.dg.detect_question_dialog("%0")
+
+    def test_old_real_screen_still_answers_through_chat_about_this(self):
+        self.assertEqual(self.detect(QUESTION_SINGLE_2_1_336), {"chat": "4"})
+
+    def test_new_screens_are_detected_and_answered_by_declining_with_esc(self):
+        for screen in (QUESTION_SINGLE_2_1_341, QUESTION_MULTI_TAB1_2_1_345, QUESTION_MULTI_TAB2_2_1_345):
+            self.assertEqual(self.detect(screen), {"chat": None, "decline": "Escape"})
+
+    def test_not_a_question_dialog(self):
+        self.assertIsNone(self.detect(QUESTION_MULTI_SUBMIT_2_1_345), "the Submit tab has no Type-something option")
+        self.assertIsNone(self.detect(QUESTION_DECLINED_IDLE_2_1_345), "after Esc: the composer, no footer")
+        self.assertIsNone(self.detect(QUESTION_SINGLE_2_1_341 + "❯\n" + "─" * 40 + "\n  ⏵⏵ auto mode on\n"),
+                          "a footer in the transcript above the composer is not a live dialog")
+        no_type = QUESTION_SINGLE_2_1_341.replace("3. Type something else", "3. Something")
+        self.assertIsNone(self.detect(no_type), "without the Type-something option it may be another dialog")
+        self.assertIsNone(self.detect("Would you like to proceed?\n" + QUESTION_SINGLE_2_1_341), "plan dialog wins")
+        trust = ("❯ No, exit\n  Yes, I trust this folder\n enter to confirm · esc to cancel\n")
+        self.assertIsNone(self.detect(trust))
+
+    def test_question_block_text(self):
+        b1 = self.dg._question_block(QUESTION_SINGLE_2_1_341)
+        for must in ("好きな色はどちらですか？", "1. 赤", "2. 青"):
+            self.assertIn(must, b1)
+        self.assertNotIn("Type something", b1)
+        self.assertNotIn("esc to cancel", b1)
+        self.assertNotIn("セッション名", b1)
+        b2 = self.dg._question_block(QUESTION_MULTI_TAB2_2_1_345)
+        self.assertTrue(b2.startswith("好きな季節はどちらですか？"), b2)
+        self.assertNotIn("Submit", b2)
+        self.assertIsNone(self.dg._question_block(QUESTION_MULTI_SUBMIT_2_1_345))
+        self.assertIn("好きな色はどちらですか？", self.dg._question_block(QUESTION_SINGLE_2_1_336))
+
+    def test_tab_total(self):
+        self.assertEqual(self.dg._tab_total(QUESTION_MULTI_TAB1_2_1_345), 2)
+        self.assertEqual(self.dg._tab_total(QUESTION_SINGLE_2_1_341), 1)
+        self.assertEqual(self.dg._tab_total(QUESTION_SINGLE_2_1_336), 1)
+        self.assertEqual(self.dg._tab_total(QUESTION_SCREEN), 2, "old ☐/☒ bar")
+
+    def test_wrapped_tab_bar_on_a_narrow_pane(self):
+        self.assertEqual(self.detect(QUESTION_NARROW_TAB1_2_1_345), {"chat": None, "decline": "Escape"})
+        self.assertEqual(self.dg._tab_total(QUESTION_NARROW_TAB1_2_1_345), 4)
+        b = self.dg._question_block(QUESTION_NARROW_TAB2_2_1_345)
+        self.assertTrue(b.startswith("好きな季節はどちらですか？"), b)
+        self.assertNotIn("Favorite", b, "the wrapped tab bar is not part of the question")
+
+    def test_scrape_walks_all_four_tabs_of_a_wrapped_bar(self):
+        tab2 = QUESTION_NARROW_TAB2_2_1_345
+        tab3 = tab2.replace("好きな季節はどちらですか？", "好きな食べ物はどちらですか？")
+        tab4 = tab2.replace("好きな季節はどちらですか？", "好きなスポーツはどちらですか？")
+        caps = iter([QUESTION_NARROW_TAB1_2_1_345, tab2, tab3, tab4])
+        presses = []
+        with mock.patch.object(self.dg, "capture_pane", side_effect=lambda p: next(caps)), \
+             mock.patch.object(relay.deliverylib, "press", side_effect=lambda p, k: presses.append(k)), \
+             mock.patch.object(self.dg.time, "sleep"):
+            blocks = self.dg.scrape_questions("%0")
+        self.assertEqual(len(blocks), 4)
+        self.assertEqual(presses, ["Right"] * 3)
+
+    def test_single_question_header_is_not_a_tab_bar(self):
+        # 単問の見出し「Ask · …」の下の質問文が偶然「Submit」で終わっても、タブバーと取り違えない
+        screen = QUESTION_SINGLE_2_1_341.replace("好きな色はどちらですか？", "押すボタンの文字は Submit")
+        self.assertEqual(self.dg._tab_total(screen), 1)
+        self.assertIn("押すボタンの文字は Submit", self.dg._question_block(screen))
+
+    def test_scrape_reads_both_tabs_and_never_steps_onto_submit(self):
+        caps = iter([QUESTION_MULTI_TAB1_2_1_345, QUESTION_MULTI_TAB2_2_1_345])
+        presses = []
+        with mock.patch.object(self.dg, "capture_pane", side_effect=lambda p: next(caps)), \
+             mock.patch.object(relay.deliverylib, "press", side_effect=lambda p, k: presses.append(k)), \
+             mock.patch.object(self.dg.time, "sleep"):
+            blocks = self.dg.scrape_questions("%0")
+        self.assertEqual(len(blocks), 2)
+        self.assertIn("好きな色", blocks[0]); self.assertIn("好きな季節", blocks[1])
+        self.assertEqual(presses, ["Right"], "one Right to the 2nd question, none onto the Submit tab")
+
+    def test_enter_re_press_guard_sees_the_new_dialog(self):
+        for screen, on in ((QUESTION_SINGLE_2_1_341, True), (QUESTION_DECLINED_IDLE_2_1_345, False)):
+            with mock.patch.object(self.dg, "capture_pane", return_value=screen):
+                self.assertEqual(self.dg.dialog_on_screen("%0"), on)
+
+    def test_send_declines_with_esc_then_pastes_the_answer(self):
+        w = mock.Mock(); w.claude_input.return_value = True
+        seen = {}
+        screens = iter([QUESTION_SINGLE_2_1_341, QUESTION_SINGLE_2_1_341, QUESTION_DECLINED_IDLE_2_1_345])
+        with mock.patch.object(self.dg, "capture_pane", side_effect=lambda p: next(screens)), \
+             mock.patch.object(relay.deliverylib, "press") as press, \
+             mock.patch.object(relay.deliverylib, "paste_text") as paste, \
+             mock.patch.object(relay.deliverylib, "submit_enter",
+                               side_effect=lambda p, confirm=None, badge=True: seen.update(c=confirm, b=badge) or True), \
+             mock.patch.object(self.dg.time, "sleep"):
+            ok = self.dg.send_question_answer("%0", {"chat": None, "decline": "Escape"}, "1問目: 赤", watch=w)
+        self.assertTrue(ok)
+        self.assertEqual([c.args for c in press.call_args_list], [("%0", "Escape")])
+        paste.assert_called_once_with("%0", "1問目: 赤")
+        w.reset.assert_called_once()
+        self.assertTrue(seen["c"]()); self.assertFalse(seen["b"])
+
+    def test_send_does_not_paste_while_the_dialog_stays_open_after_esc(self):
+        # Esc で閉じなかったままペーストすると回答の数字が選択肢として打たれる → 待って閉じなければ何も送らない
+        clk = [0.0]
+        def _sleep(s): clk[0] += s
+        with mock.patch.object(self.dg, "capture_pane", return_value=QUESTION_SINGLE_2_1_341), \
+             mock.patch.object(relay.deliverylib, "press") as press, \
+             mock.patch.object(relay.deliverylib, "paste_text") as paste, \
+             mock.patch.object(relay.deliverylib, "submit_enter") as se, \
+             mock.patch.object(self.dg.time, "sleep", side_effect=_sleep), \
+             mock.patch.object(self.dg.time, "time", side_effect=lambda: clk[0]), \
+             mock.patch.object(self.dg, "dim"):
+            self.assertFalse(self.dg.send_question_answer("%0", {"chat": None, "decline": "Escape"}, "1問目: 赤"))
+        self.assertEqual([c.args for c in press.call_args_list], [("%0", "Escape")])
+        paste.assert_not_called(); se.assert_not_called()
+        self.assertGreaterEqual(clk[0], self.dg.QUESTION_DECLINE_WAIT, "waited the full grace period first")
+
+    def test_typing_into_type_something_is_not_a_dialog_to_decline(self):
+        # 実画面（2.1.345）: 人が自由入力の欄に打ちかけている間はフッターが変わる → 検出しない＝Esc を押さない
+        typing = QUESTION_SINGLE_2_1_341.replace("  ❯ 1. 赤", "    1. 赤").replace(
+            "    3. Type something else", "  ❯ 3. みど").replace(
+            "↑/↓ to navigate · enter to select · esc to cancel",
+            "↑/↓ to navigate · enter to submit · ctrl+g to edit in nano · esc to cancel")
+        self.assertIn("enter to submit", typing)
+        self.assertIsNone(self.detect(typing))
+
+    def test_send_never_presses_esc_once_the_dialog_is_gone(self):
+        # 人が先に答えた等でダイアログが消えていたら、Esc は動いている Claude を止めてしまう → 何も押さない
+        with mock.patch.object(self.dg, "capture_pane", return_value=QUESTION_DECLINED_IDLE_2_1_345), \
+             mock.patch.object(relay.deliverylib, "press") as press, \
+             mock.patch.object(relay.deliverylib, "paste_text") as paste, \
+             mock.patch.object(relay.deliverylib, "submit_enter") as se, \
+             mock.patch.object(self.dg, "dim"):
+            self.assertFalse(self.dg.send_question_answer("%0", {"chat": None, "decline": "Escape"}, "x"))
+        press.assert_not_called(); paste.assert_not_called(); se.assert_not_called()
+
+
 class StopGate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="aipair-gate.")

@@ -148,6 +148,17 @@ task makes no progress across rounds) instead of guessing or spinning.
   approve edits" (no "bypass" wording), so the picker selects the first `Yes…` option.
 
 ### Fixed
+- **Question relay works with claude 2.1.341+'s question dialog** — the new AskUserQuestion dialog has no
+  "Chat about this" option, a new footer (`↑/↓ to navigate · enter to select · esc to cancel`) followed by
+  the composer's top border, and a multi-question tab bar without ☐/☒ (`Ask  <q1>   <q2>   Submit`). The
+  relay now recognises both the old and the new screen (the free-text "Type something" option tells a
+  question dialog apart), reads every tab without stepping onto the Submit tab (also when a narrow pane wraps
+  the tab bar onto two lines — the old reader saw one question there), and on the new dialog
+  declines with Esc before pasting the answer as the follow-up message (the same flow as "Chat about this").
+  Esc is pressed only after re-checking that the dialog is still on screen, so a dialog a human already
+  answered never turns into an Esc that interrupts a working Claude. The Enter re-press guard sees the new
+  dialog too, and the answer is pasted only after the dialog is seen closed. Fixtures are real screens from
+  claude 2.1.336 / 2.1.341 / 2.1.345, including a 60-column pane.
 - **`--adopt` follows Claude's live conversation even when it lives under another project dir** — Claude Code
   writes a conversation under the project dir of the place where `claude` runs. When the Claude pane ran
   somewhere other than the relay's `--dir` (the pair's `--dir` was a git worktree while Claude ran in the main

@@ -807,7 +807,7 @@ class StateMachine:
                             q_acc, q_fill_asked, q_file = "", False, discard_question_file(q_file)
                             if q_stage == "force":
                                 # autopilot 最終段: Codex に聞かず、relay が安全側の固定回答を配達する。
-                                # scrape のタブ移動で「Chat about this」の番号が変わりうるので今の画面で取り直す。
+                                # scrape のタブ移動で「Chat about this」の番号が変わりうる（版によっては肢が無い）ので今の画面で取り直す。
                                 log("◆ " + c("claude", "質問ダイアログ検知")
                                     + f"（{question_rounds}回目・autopilot force）→ relay が安全側の固定回答を配達")
                                 qdlg_now = detect_question_dialog(panes["claude"])
@@ -1213,7 +1213,7 @@ class StateMachine:
                         # レビュー中に Claude がプランを提示 → poke 3連続失敗で relay 死亡）。
                         # 質問ダイアログ中も同様に poke は届かず、さらに poke の nonce（16進）の数字が
                         # 選択として解釈され画面が変わると「画面変化=配達成功」フォールバックが誤爆して
-                        # Enter が飛ぶ（=選択肢を誤送信）リスクがある → 「Chat about this」経由で配達。
+                        # Enter が飛ぶ（=選択肢を誤送信）リスクがある → ダイアログを断って（「Chat about this」か Esc）配達。
                         # 検知は自動操作の ON/OFF に関係なく行う: OFF（起動時から・版の再判定・schema）でも
                         # ダイアログ上へ poke に落とすと同じ誤送信が起きるため、その時は画面に触れず停止する。
                         dialog = detect_plan_dialog(panes["claude"])
@@ -1239,7 +1239,7 @@ class StateMachine:
                                                                      watch=claude_watch())
                         elif back == "question_chat":
                             log("◆ " + c("claude", "Claude は質問ダイアログ表示中")
-                                + " → レビューを「Chat about this」経由で配達")
+                                + " → ダイアログを断ってレビューを配達")
                             delivered_back = question_answer_to_claude(qdlg, back_text, watch=claude_watch())
                         else:  # back == "poke"（ダイアログ無し）
                             # Claude 宛: 画面バッジは信用しない（badge=False）。ログ未特定の

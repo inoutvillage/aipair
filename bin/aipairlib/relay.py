@@ -52,8 +52,9 @@ Question dialogs (auto AskUserQuestion relay):
   questions of the call by walking the dialog's tabs with Right-arrow (the
   pending tool_use is NOT in the session jsonl until answered — 2026-07-23
   実測 — so the screen is the only complete source), asks Codex to answer them
-  in ONE round-trip, and delivers the reply via "Chat about this": pressing it
-  resolves the dialog immediately as "declined" and returns to the composer,
+  in ONE round-trip, and delivers the reply by declining the dialog — pressing
+  "Chat about this" (claude ≤2.1.336) or Esc (2.1.341+, which has no such
+  option) — which resolves it as "declined" and returns to the composer,
   where the answers are pasted+submitted as the follow-up user message
   (実測: Claude reads the answers and proceeds; it may emit one short turn
   reacting to the decline before the queued answers arrive — harmless).
@@ -478,7 +479,7 @@ def main():
     log("プランレビュー=" + ("off" if a.no_plan_review
         else f"on（{'収束の段' if a.autopilot else '上限'}{a.plan_rounds}回・承認ワード「{a.plan_ok}」）"))
     log("質問リレー=" + ("off" if a.no_question_relay
-        else f"on（{'収束の段' if a.autopilot else '連続上限'}{a.question_rounds}回・Chat about this 経由で回答）"))
+        else f"on（{'収束の段' if a.autopilot else '連続上限'}{a.question_rounds}回・ダイアログを断って回答）"))
     if a.autopilot and (a.no_plan_review or a.no_question_relay or (vbad and not a.allow_untested_dialogs)):
         log(c("warn", "  ⚠ autopilot でもダイアログ自動操作が OFF の間は、Claude がプラン承認・質問ダイアログで"
                       "止まると relay は画面に触れず停止します（exit 5）"))
